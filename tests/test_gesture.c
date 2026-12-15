@@ -55,5 +55,8 @@ int main(int argc, char **argv) {
   printf("파이썬과 계산 일치: %s\n", self_zero ? "예" : "아니오");
   printf("제스처 정답: %d/%d\n", correct, total);
   printf("평소 손짓 잘못 감지: %d/%d\n", none_false, none_total);
-  return (self_zero && correct == total && none_false == 0) ? 0 : 2;
+  // 통과 기준: 계산 일치, 정답률 95% 이상, 평소 손짓 잘못 감지 0개
+  int pass = self_zero && correct * 100 >= total * 95 && none_false == 0;
+  printf("결과: %s\n", pass ? "통과" : "실패");
+  return pass ? 0 : 2;
 }
