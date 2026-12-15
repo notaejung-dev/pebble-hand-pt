@@ -464,7 +464,17 @@ static void window_unload(Window *w) {
   layer_destroy(s_canvas);
 }
 
+// 알림 등으로 앱이 가려졌다 돌아오면 시스템이 백라이트 색을 되돌리므로 다시 검정으로
+static void focus_handler(bool in_focus) {
+  if (in_focus) light_set_color_rgb888(0x000000);
+}
+
 static void init(void) {
+  // 앱이 켜져 있는 동안 백라이트 빛을 없앰: 손목을 흔들어 불이 켜져도 색을 검정으로 칠해 빛이 안 나게 함
+  // (백라이트를 강제로 끄는 기능은 SDK에 없음. 컬러 백라이트 시계에서만 효과, 앱을 나가면 시스템이 원래 색으로 되돌림)
+  light_set_color_rgb888(0x000000);
+  app_focus_service_subscribe(focus_handler);
+
   // 폰과 메시지 주고받기 준비 (보내는 쪽은 조각 하나가 들어갈 만큼)
   app_message_register_outbox_sent(outbox_sent);
   app_message_register_outbox_failed(outbox_failed);
@@ -481,6 +491,8 @@ static void init(void) {
 }
 
 static void deinit(void) {
+  app_focus_service_unsubscribe();
+  light_set_system_color();                   // 백라이트 색을 원래대로 (시스템도 자동으로 되돌리지만 확실히)
   accel_data_service_unsubscribe();
   window_destroy(s_window);
 }
