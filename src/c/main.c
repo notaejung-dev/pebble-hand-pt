@@ -372,7 +372,7 @@ static void draw_cal(GContext *ctx, GRect b) {
   text_c(ctx, CAL_HINTS[s_cal_step], FONT_KEY_GOTHIC_18, GRect(4, 92, b.size.w - 8, 24), GColorDarkGray);
 
   if (s_state == ST_CAL_GO) {
-    text_c(ctx, "지금!", FONT_KEY_BITHAM_42_BOLD, GRect(0, 120, b.size.w, 50), GColorRed);
+    text_c(ctx, "지금!", FONT_KEY_GOTHIC_28_BOLD, GRect(0, 128, b.size.w, 40), GColorRed);   // 한글은 GOTHIC 글꼴만 (언어팩)
   } else {
     text_c(ctx, s_cal_msg, FONT_KEY_GOTHIC_18, GRect(4, 122, b.size.w - 8, 44), GColorBlack);
     text_c(ctx, "가운데: 시작", FONT_KEY_GOTHIC_18_BOLD, GRect(0, 172, b.size.w, 24), GColorBlue);
