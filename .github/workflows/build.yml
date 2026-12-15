@@ -1,0 +1,42 @@
+# 저장소에 올릴 때마다 시계 앱(.pbw)을 빌드해서 "latest" 릴리스에 올린다
+name: Build PBW
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write   # 릴리스 만들기 권한
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      # 소스 받기
+      - uses: actions/checkout@v4
+
+      # 파이썬 준비 (pebble-tool 실행용)
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      # Pebble 도구와 SDK 설치
+      - name: Install Pebble SDK
+        run: |
+          pip install pebble-tool
+          yes | pebble sdk install latest
+
+      # 시계 앱 빌드
+      - name: Build
+        run: pebble build
+
+      # 빌드 결과를 "latest" 릴리스에 올리기 (같은 이름 파일은 덮어씀)
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: Hand PT Test (latest)
+          body: 최신 빌드 — 커밋 ${{ github.sha }}
+          files: build/pebble-hand-pt.pbw
+          make_latest: true

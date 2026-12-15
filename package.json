@@ -1,0 +1,29 @@
+{
+  "name": "pebble-hand-pt",
+  "author": "TAEJUNG NOH",
+  "version": "0.1.0",
+  "keywords": ["pebble-app"],
+  "private": true,
+  "dependencies": {},
+  "pebble": {
+    "displayName": "Hand PT Test",
+    "uuid": "40d1d663-2321-4bcc-9852-2ea154df2045",
+    "sdkVersion": "3",
+    "enableMultiJS": true,
+    "targetPlatforms": ["emery"],
+    "capabilities": ["configurable"],
+    "watchapp": {
+      "watchface": false
+    },
+    "messageKeys": [
+      "CAP_ID",
+      "LABEL",
+      "CHUNK_INDEX",
+      "CHUNK_TOTAL",
+      "DATA"
+    ],
+    "resources": {
+      "media": []
+    }
+  }
+}
