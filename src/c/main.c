@@ -34,6 +34,7 @@ static uint32_t s_cap_id = 0;                 // 기록 번호 (폰에서 구분
 // 실시간 인식 상태
 static GestureState s_gesture;
 #define LIVE_SELECT G_COUNT                    // LIVE 화면에서 위 버튼으로 낸 '선택' 표시용 번호
+#define LIVE_PREV   (G_COUNT + 1)              // LIVE 화면에서 아래 버튼으로 낸 '이전' 표시용 번호
 static int s_live_last = -1;                  // 마지막으로 인식한 제스처 (-1 = 아직 없음, LIVE_SELECT = 선택 버튼)
 static int s_live_dist = 0;                   // 그때 기준과의 차이
 static int s_live_count = 0;                  // 인식 횟수
@@ -355,12 +356,12 @@ static void draw_live(GContext *ctx, GRect b) {
   graphics_draw_text(ctx, pc, fonts_get_system_font(FONT_KEY_GOTHIC_18_BOLD),
                      GRect(4, 32, b.size.w - 8, 24), GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
 
-  const char *big = (s_live_last < 0) ? "..." : (s_live_last == LIVE_SELECT) ? "SELECT" : gesture_name(s_live_last);
+  const char *big = (s_live_last < 0) ? "..." : (s_live_last == LIVE_SELECT) ? "SELECT" : (s_live_last == LIVE_PREV) ? "PREV" : gesture_name(s_live_last);
   graphics_context_set_text_color(ctx, gesture_color(s_live_last));
   graphics_draw_text(ctx, big, fonts_get_system_font(FONT_KEY_BITHAM_42_BOLD),
                      GRect(0, 74, b.size.w, 50), GTextOverflowModeFill, GTextAlignmentCenter, NULL);
 
-  if (s_live_last == LIVE_SELECT) {
+  if (s_live_last == LIVE_SELECT || s_live_last == LIVE_PREV) {
     snprintf(line, sizeof(line), "#%d  button", s_live_count);
   } else if (s_live_last >= 0) {
     snprintf(line, sizeof(line), "#%d  dist %d", s_live_count, s_live_dist);
@@ -371,7 +372,7 @@ static void draw_live(GContext *ctx, GRect b) {
   graphics_draw_text(ctx, line, fonts_get_system_font(FONT_KEY_GOTHIC_18),
                      GRect(0, 136, b.size.w, 22), GTextOverflowModeFill, GTextAlignmentCenter, NULL);
 
-  graphics_draw_text(ctx, "UP: select   BACK: menu", fonts_get_system_font(FONT_KEY_GOTHIC_14),
+  graphics_draw_text(ctx, "UP:select  DOWN:prev  BACK:menu", fonts_get_system_font(FONT_KEY_GOTHIC_14),
                      GRect(0, 206, b.size.w, 20), GTextOverflowModeFill, GTextAlignmentCenter, NULL);
 }
 
@@ -417,8 +418,16 @@ static void up_click(ClickRecognizerRef rec, void *ctx) {
   layer_mark_dirty(s_canvas);
 }
 
-// 아래: 다음 동작 이름 (대기 화면에서만)
+// 아래: LIVE 화면에서는 '이전'(PC에 ← 키), 대기 화면에서는 다음 메뉴
 static void down_click(ClickRecognizerRef rec, void *ctx) {
+  if (s_state == STATE_LIVE) {
+    s_live_last = LIVE_PREV;
+    s_live_count++;
+    vibes_short_pulse();
+    queue_push(G_LEFT);                       // 도우미 → PC ← 키 (파워포인트 이전 슬라이드)
+    layer_mark_dirty(s_canvas);
+    return;
+  }
   if (s_state != STATE_READY) return;
   s_label = (s_label + 1) % LABEL_COUNT;
   layer_mark_dirty(s_canvas);
