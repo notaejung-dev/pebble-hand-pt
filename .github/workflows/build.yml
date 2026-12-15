@@ -16,6 +16,13 @@ jobs:
       # 소스 받기
       - uses: actions/checkout@v4
 
+      # 제스처 인식 시험: 기준을 다시 만들고, 기록 데이터로 PC에서 인식률 확인 (틀리면 빌드 중단)
+      - name: Gesture test
+        run: |
+          python3 tools/make_templates.py
+          gcc -O2 -Wall -I src/c tests/test_gesture.c src/c/gesture.c -o /tmp/test_gesture
+          /tmp/test_gesture tests/streams.txt
+
       # 파이썬 준비 (pebble-tool 실행용)
       - uses: actions/setup-python@v5
         with:

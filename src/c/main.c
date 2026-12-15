@@ -1,6 +1,7 @@
 // Hand PT Test — 손 제스처 가속도 기록용 테스트 앱 (Pebble Time 2 / emery)
-// 위·아래 버튼: 동작 이름 바꾸기, 가운데 버튼: 2초 기록, 뒤로 버튼: 그래프 닫기/앱 종료
+// 위·아래 버튼: 메뉴 고르기, 가운데 버튼: LIVE(실시간 인식) 시작 또는 2초 기록, 뒤로 버튼: 화면 닫기/앱 종료
 #include <pebble.h>
+#include "gesture.h"
 
 // ── 설정값 ─────────────────────────────────────────────
 #define SAMPLE_HZ        100          // 1초에 몇 번 측정할지
@@ -10,12 +11,13 @@
 #define START_DELAY_MS   300          // 시작 진동이 끝나길 기다리는 시간
 #define GRAPH_RANGE_MG   4000         // 그래프 위아래 끝 = ±4000mg (±4G)
 
-// 동작 이름 목록
-static const char *LABELS[] = { "LEFT", "RIGHT", "UP", "DOWN", "CLAP", "NONE" };
-#define LABEL_COUNT 6
+// 메뉴 목록: 맨 앞 LIVE는 실시간 인식, 나머지는 기록할 동작 이름
+static const char *LABELS[] = { "LIVE", "LEFT", "RIGHT", "UP", "DOWN", "CLAP", "NONE" };
+#define LABEL_COUNT 7
+#define LABEL_LIVE  0
 
 // 화면 상태
-typedef enum { STATE_READY, STATE_WAIT, STATE_RECORDING, STATE_RESULT } AppState;
+typedef enum { STATE_READY, STATE_WAIT, STATE_RECORDING, STATE_RESULT, STATE_LIVE } AppState;
 
 // ── 전역 변수 ──────────────────────────────────────────
 static Window *s_window;
@@ -26,6 +28,12 @@ static int s_counts[LABEL_COUNT];             // 동작별 기록 횟수
 static int16_t s_buf[CAPTURE_SAMPLES][3];     // 기록한 x, y, z 값 (mg 단위)
 static int s_n = 0;                           // 지금까지 모은 샘플 수
 static uint32_t s_cap_id = 0;                 // 기록 번호 (폰에서 구분용)
+
+// 실시간 인식 상태
+static GestureState s_gesture;
+static int s_live_last = -1;                  // 마지막으로 인식한 제스처 (-1 = 아직 없음)
+static int s_live_dist = 0;                   // 그때 기준과의 차이
+static int s_live_count = 0;                  // 인식 횟수
 
 // 폰 전송 상태
 static int s_send_chunk = -1;                 // 보내는 중인 조각 번호 (-1 = 안 보냄)
@@ -74,7 +82,10 @@ static void outbox_failed(DictionaryIterator *it, AppMessageResult reason, void 
 
 // ── 가속도 기록 ────────────────────────────────────────
 // 센서가 묶음으로 넘겨준 값을 버퍼에 쌓고, 2초가 차면 끝냄
+static void live_samples(AccelData *data, uint32_t num);
+
 static void accel_handler(AccelData *data, uint32_t num) {
+  if (s_state == STATE_LIVE) { live_samples(data, num); return; }
   if (s_state != STATE_RECORDING) return;
   for (uint32_t i = 0; i < num && s_n < CAPTURE_SAMPLES; i++) {
     s_buf[s_n][0] = data[i].x;
@@ -104,6 +115,39 @@ static void start_recording(void *ctx) {
   s_state = STATE_RECORDING;
   accel_data_service_subscribe(BATCH_SIZE, accel_handler);
   accel_service_set_sampling_rate(ACCEL_SAMPLING_100HZ);
+  layer_mark_dirty(s_canvas);
+}
+
+// ── 실시간 인식 ────────────────────────────────────────
+// 센서 값을 인식기에 하나씩 넣고, 제스처가 판단되면 화면 표시 + 짧은 진동
+static void live_samples(AccelData *data, uint32_t num) {
+  for (uint32_t i = 0; i < num; i++) {
+    GestureResult r;
+    if (gesture_push(&s_gesture, data[i].x, data[i].y, data[i].z, &r, -1)) {
+      s_live_last = r.gesture;
+      s_live_dist = r.distance;
+      s_live_count++;
+      vibes_short_pulse();
+      layer_mark_dirty(s_canvas);
+    }
+  }
+}
+
+// LIVE 시작: 인식기 비우고 센서를 계속 켜 둠
+static void start_live(void) {
+  gesture_reset(&s_gesture);
+  s_live_last = -1;
+  s_live_count = 0;
+  s_state = STATE_LIVE;
+  accel_data_service_subscribe(BATCH_SIZE, accel_handler);
+  accel_service_set_sampling_rate(ACCEL_SAMPLING_100HZ);
+  layer_mark_dirty(s_canvas);
+}
+
+// LIVE 끝: 센서 끄고 메뉴로
+static void stop_live(void) {
+  accel_data_service_unsubscribe();
+  s_state = STATE_READY;
   layer_mark_dirty(s_canvas);
 }
 
@@ -190,13 +234,18 @@ static void draw_ready(GContext *ctx, GRect b) {
   graphics_draw_text(ctx, LABELS[s_label], fonts_get_system_font(FONT_KEY_BITHAM_42_BOLD),
                      GRect(0, 66, b.size.w, 50), GTextOverflowModeFill, GTextAlignmentCenter, NULL);
 
-  snprintf(line, sizeof(line), "recorded: %d", s_counts[s_label]);
+  if (s_label == LABEL_LIVE) {
+    snprintf(line, sizeof(line), "real-time test");
+  } else {
+    snprintf(line, sizeof(line), "recorded: %d", s_counts[s_label]);
+  }
   graphics_context_set_text_color(ctx, GColorDarkGray);
   graphics_draw_text(ctx, line, fonts_get_system_font(FONT_KEY_GOTHIC_18),
                      GRect(0, 122, b.size.w, 22), GTextOverflowModeFill, GTextAlignmentCenter, NULL);
 
   graphics_context_set_text_color(ctx, GColorBlack);
-  graphics_draw_text(ctx, "UP/DOWN: gesture\nSELECT: record 2s", fonts_get_system_font(FONT_KEY_GOTHIC_18),
+  graphics_draw_text(ctx, (s_label == LABEL_LIVE) ? "UP/DOWN: menu\nSELECT: start" : "UP/DOWN: menu\nSELECT: record 2s",
+                     fonts_get_system_font(FONT_KEY_GOTHIC_18),
                      GRect(0, 160, b.size.w, 44), GTextOverflowModeFill, GTextAlignmentCenter, NULL);
 }
 
@@ -213,6 +262,43 @@ static void draw_recording(GContext *ctx, GRect b) {
   graphics_fill_rect(ctx, GRect(10, 180, w, 10), 0, GCornerNone);
 }
 
+// 제스처별 글자 색
+static GColor gesture_color(int g) {
+  switch (g) {
+    case G_LEFT:  return GColorBlue;
+    case G_RIGHT: return GColorRed;
+    case G_UP:    return GColorIslamicGreen;
+    case G_DOWN:  return GColorOrange;
+    case G_CLAP:  return GColorPurple;
+    default:      return GColorBlack;
+  }
+}
+
+// LIVE 화면: 마지막 인식 결과를 크게, 차이값과 횟수를 작게
+static void draw_live(GContext *ctx, GRect b) {
+  char line[32];
+  graphics_context_set_text_color(ctx, GColorDarkGray);
+  graphics_draw_text(ctx, "LIVE", fonts_get_system_font(FONT_KEY_GOTHIC_24_BOLD),
+                     GRect(0, 6, b.size.w, 30), GTextOverflowModeFill, GTextAlignmentCenter, NULL);
+
+  const char *big = (s_live_last < 0) ? "..." : gesture_name(s_live_last);
+  graphics_context_set_text_color(ctx, gesture_color(s_live_last));
+  graphics_draw_text(ctx, big, fonts_get_system_font(FONT_KEY_BITHAM_42_BOLD),
+                     GRect(0, 74, b.size.w, 50), GTextOverflowModeFill, GTextAlignmentCenter, NULL);
+
+  if (s_live_last >= 0) {
+    snprintf(line, sizeof(line), "#%d  dist %d", s_live_count, s_live_dist);
+  } else {
+    snprintf(line, sizeof(line), "waiting for gesture");
+  }
+  graphics_context_set_text_color(ctx, GColorDarkGray);
+  graphics_draw_text(ctx, line, fonts_get_system_font(FONT_KEY_GOTHIC_18),
+                     GRect(0, 136, b.size.w, 22), GTextOverflowModeFill, GTextAlignmentCenter, NULL);
+
+  graphics_draw_text(ctx, "BACK: menu", fonts_get_system_font(FONT_KEY_GOTHIC_14),
+                     GRect(0, 206, b.size.w, 20), GTextOverflowModeFill, GTextAlignmentCenter, NULL);
+}
+
 // 상태에 맞는 화면 그리기
 static void canvas_update(Layer *layer, GContext *ctx) {
   GRect b = layer_get_bounds(layer);
@@ -223,14 +309,17 @@ static void canvas_update(Layer *layer, GContext *ctx) {
     case STATE_WAIT:
     case STATE_RECORDING: draw_recording(ctx, b); break;
     case STATE_RESULT:    draw_result(ctx, b); break;
+    case STATE_LIVE:      draw_live(ctx, b); break;
   }
 }
 
 // ── 버튼 처리 ──────────────────────────────────────────
 // 가운데: 기록 시작 (기록 중이거나 폰 전송 중이면 무시)
 static void select_click(ClickRecognizerRef rec, void *ctx) {
-  if (s_state == STATE_WAIT || s_state == STATE_RECORDING) return;
+  if (s_state == STATE_WAIT || s_state == STATE_RECORDING || s_state == STATE_LIVE) return;
   if (s_send_chunk >= 0) return;
+  if (s_state == STATE_READY && s_label == LABEL_LIVE) { start_live(); return; }
+  if (s_state == STATE_RESULT && s_label == LABEL_LIVE) return;
   s_state = STATE_WAIT;
   vibes_short_pulse();
   app_timer_register(START_DELAY_MS, start_recording, NULL);
@@ -253,7 +342,9 @@ static void down_click(ClickRecognizerRef rec, void *ctx) {
 
 // 뒤로: 결과 화면이면 대기 화면으로, 대기 화면이면 앱 종료
 static void back_click(ClickRecognizerRef rec, void *ctx) {
-  if (s_state == STATE_RESULT) {
+  if (s_state == STATE_LIVE) {
+    stop_live();
+  } else if (s_state == STATE_RESULT) {
     s_state = STATE_READY;
     layer_mark_dirty(s_canvas);
   } else if (s_state == STATE_READY) {

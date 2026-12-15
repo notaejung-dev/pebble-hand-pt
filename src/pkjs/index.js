@@ -2,7 +2,7 @@
 // 시계가 조각으로 보낸 기록을 모아서 저장하고, 설정 화면에서 그래프·CSV로 보여 준다.
 
 var STORE_KEY = 'handpt_captures';
-var MAX_CAPTURES = 50;          // 폰에 남겨 둘 최대 기록 수
+var MAX_CAPTURES = 150;         // 폰에 남겨 둘 최대 기록 수 (넘으면 오래된 것부터 지움)
 var pending = {};               // 조립 중인 기록 (기록 번호 → 조각들)
 
 // 저장된 기록 불러오기
