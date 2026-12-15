@@ -21,6 +21,9 @@ jobs:
         with:
           python-version: "3.13"
 
+      # uv 준비 (pebble-tool이 SDK 설치할 때 필요)
+      - uses: astral-sh/setup-uv@v6
+
       # Pebble 도구와 SDK 설치
       - name: Install Pebble SDK
         run: |
