@@ -1,68 +1,101 @@
 // Hand PT — 손 제스처 프레젠터 (Pebble Time 2 / emery)
-// 위·아래 버튼: 메뉴 고르기, 가운데 버튼: LIVE(실시간 인식) 시작 또는 2초 기록, 뒤로 버튼: 화면 닫기/앱 종료
-// LIVE: 인식한 제스처(와 위 버튼 '선택')를 폰 도우미 앱으로 보내면, 도우미가 PC에 방향키·Enter를 보냄
-// 기록: 2초 가속도 값을 폰 도우미 앱에 보내 저장 (도우미에서 CSV로 공유)
+// 메뉴: LIVE(실시간 인식) / 제스처 보정(내 기준 새로 등록)
+//  - LIVE: 인식한 제스처와 버튼을 폰 도우미 앱으로 보냄 → 도우미가 PC에 방향키·Enter 를 보냄
+//          위 버튼 = 선택(Enter), 아래 버튼 = 이전(←), 뒤로 = 메뉴
+//  - 제스처 보정: 왼쪽 → 오른쪽 → 위 → 아래 → 평소 손짓 순서로 5번씩 해서 내 기준을 등록
+//          등록한 기준은 폰 도우미에 저장되고, LIVE 를 켤 때 도우미가 시계로 보내 줌
 #include <pebble.h>
 #include "gesture.h"
 
 // ── 설정값 ─────────────────────────────────────────────
-#define SAMPLE_HZ        100          // 1초에 몇 번 측정할지
-#define CAPTURE_SAMPLES  200          // 2초 × 100Hz
-#define BATCH_SIZE       10           // 센서가 한 번에 넘겨주는 묶음 크기
-#define CHUNK_SAMPLES    40           // 폰으로 한 번에 보낼 샘플 수 (40 × 6바이트 = 240바이트)
-#define START_DELAY_MS   300          // 시작 진동이 끝나길 기다리는 시간
-#define GRAPH_RANGE_MG   4000         // 그래프 위아래 끝 = ±4000mg (±4G)
+#define BATCH_SIZE       10           // 센서가 한 번에 넘겨주는 묶음 크기 (100Hz 에서 0.1초)
+#define CAL_REPEAT       5            // 제스처 보정: 동작마다 등록 횟수
+#define CAL_TIMEOUT_MS   2500         // 제스처 보정: "지금!" 뒤 동작을 기다리는 시간
+#define MAX_EXTRA        80           // 시계에 둘 수 있는 내 기준 개수 (도우미가 동작마다 15개씩 보관)
 
-// 메뉴 목록: 맨 앞 LIVE는 실시간 인식, 나머지는 기록할 동작 이름
-static const char *LABELS[] = { "LIVE", "LEFT", "RIGHT", "UP", "DOWN", "NONE" };
-#define LABEL_COUNT 6
-#define LABEL_LIVE  0
+// 메뉴
+#define MENU_LIVE  0
+#define MENU_CAL   1
+#define MENU_COUNT 2
+static const char *MENU_NAMES[MENU_COUNT] = { "LIVE", "제스처 보정" };
 
 // 화면 상태
-typedef enum { STATE_READY, STATE_WAIT, STATE_RECORDING, STATE_RESULT, STATE_LIVE } AppState;
+typedef enum {
+  ST_MENU,        // 메뉴
+  ST_LIVE,        // 실시간 인식
+  ST_CAL_READY,   // 보정: 가운데 버튼 누르기를 기다림
+  ST_CAL_GO,      // 보정: 동작을 기다리는 중
+  ST_CAL_DONE     // 보정: 25번 모두 끝
+} AppState;
+
+// 제스처 보정 순서와 이름
+#define CAL_STEPS 5
+static const int CAL_ORDER[CAL_STEPS] = { G_LEFT, G_RIGHT, G_UP, G_DOWN, G_NONE };
+static const char *CAL_NAMES[CAL_STEPS] = { "왼쪽", "오른쪽", "위", "아래", "평소 손짓" };
+static const char *CAL_HINTS[CAL_STEPS] = {
+  "손을 왼쪽으로 휘젓기", "손을 오른쪽으로 휘젓기", "손을 위로 빠르게",
+  "손을 아래로 빠르게", "말하며 손짓하기·가리키기"
+};
+
+// LIVE 화면 표시용 번호 (제스처 번호와 겹치지 않게)
+#define LIVE_SELECT 10
+#define LIVE_PREV   11
 
 // ── 전역 변수 ──────────────────────────────────────────
 static Window *s_window;
 static Layer *s_canvas;
-static AppState s_state = STATE_READY;
-static int s_label = 0;                       // 지금 고른 동작 번호
-static int s_counts[LABEL_COUNT];             // 동작별 기록 횟수
-static int16_t s_buf[CAPTURE_SAMPLES][3];     // 기록한 x, y, z 값 (mg 단위)
-static int s_n = 0;                           // 지금까지 모은 샘플 수
-static uint32_t s_cap_id = 0;                 // 기록 번호 (폰에서 구분용)
+static AppState s_state = ST_MENU;
+static int s_menu = MENU_LIVE;
 
-// 실시간 인식 상태
+// 인식기
 static GestureState s_gesture;
-#define LIVE_SELECT G_COUNT                    // LIVE 화면에서 위 버튼으로 낸 '선택' 표시용 번호
-#define LIVE_PREV   (G_COUNT + 1)              // LIVE 화면에서 아래 버튼으로 낸 '이전' 표시용 번호
-static int s_live_last = -1;                  // 마지막으로 인식한 제스처 (-1 = 아직 없음, LIVE_SELECT = 선택 버튼)
-static int s_live_dist = 0;                   // 그때 기준과의 차이
-static int s_live_count = 0;                  // 인식 횟수
 
-// 폰 전송 상태
-static int s_send_chunk = -1;                 // 보내는 중인 조각 번호 (-1 = 안 보냄)
-static int s_send_label = 0;
-static char s_send_status[24] = "";
+// 내 기준 (폰 도우미가 보내 준 것 + 이번에 보정한 것)
+static int16_t s_extra[MAX_EXTRA][G_WIN][3];
+static uint8_t s_extra_label[MAX_EXTRA];
+static int s_extra_count = 0;
+static int s_extra_expected = 0;              // 도우미가 보낸다고 한 개수
+
+// LIVE 상태
+static int s_live_last = -1;                  // 마지막 결과 (-1 = 아직 없음)
+static int s_live_dist = 0;                   // 그때 기준과의 차이
+static int s_live_count = 0;                  // 횟수
+
+// 제스처 보정 상태
+static int s_cal_step = 0;                    // 지금 동작 (CAL_ORDER 번호)
+static int s_cal_rep = 0;                     // 그 동작에서 등록한 횟수
+static char s_cal_msg[96] = "";               // 직전 결과 안내 (한글 30자까지)
+static AppTimer *s_cal_timer = NULL;
 
 // 폰 도우미 상태 (도우미가 STATUS/NAME 으로 알려 줌)
 static int s_phone_status = -1;               // -1 모름, 0 도우미 꺼짐, 1 PC 연결됨, 2 PC 연결 안 됨, 3 블루투스 문제
-static char s_phone_name[72] = "";            // PC 이름 또는 짧은 안내 (도우미가 보낸 글, 한글 20자까지)
+static char s_phone_name[72] = "";            // PC 이름 또는 짧은 안내 (한글 20자까지)
 
-// 도우미로 보낼 짧은 메시지 대기열 (제스처 0~3, 선택 4, 인사 MSG_HELLO)
+// ── 폰으로 보내기 (대기열) ─────────────────────────────
+// 짧은 메시지: 제스처 0~3, 선택 4, 인사 MSG_HELLO / 내 기준 등록: MSG_CAL (내용은 s_q_cal 에)
 #define MSG_SELECT 4
 #define MSG_HELLO  100
+#define MSG_CAL    101
 #define Q_MAX      8
-static uint8_t s_q[Q_MAX];
+typedef struct { uint8_t type; uint8_t label; int16_t win[G_WIN][3]; } QItem;
+static QItem s_q[Q_MAX];
 static int s_q_len = 0;
-static bool s_q_busy = false;                 // 대기열 맨 앞 메시지를 보내는 중
+static bool s_q_busy = false;                 // 대기열 맨 앞을 보내는 중
 
-// 대기열 맨 앞을 보냄 (기록 전송 중이거나 이미 보내는 중이면 기다림)
+// 대기열 맨 앞을 보냄 (이미 보내는 중이면 기다림)
 static void pump_queue(void) {
-  if (s_send_chunk >= 0 || s_q_busy || s_q_len == 0) return;
+  if (s_q_busy || s_q_len == 0) return;
   DictionaryIterator *it;
   if (app_message_outbox_begin(&it) != APP_MSG_OK) return;
-  if (s_q[0] == MSG_HELLO) dict_write_uint8(it, MESSAGE_KEY_CMD, 1);
-  else dict_write_uint8(it, MESSAGE_KEY_GESTURE, s_q[0]);
+  QItem *q = &s_q[0];
+  if (q->type == MSG_HELLO) {
+    dict_write_uint8(it, MESSAGE_KEY_CMD, 1);
+  } else if (q->type == MSG_CAL) {
+    dict_write_uint8(it, MESSAGE_KEY_CAL_LABEL, q->label);
+    dict_write_data(it, MESSAGE_KEY_CAL_DATA, (const uint8_t *)q->win, sizeof(q->win));
+  } else {
+    dict_write_uint8(it, MESSAGE_KEY_GESTURE, q->type);
+  }
   if (app_message_outbox_send() == APP_MSG_OK) s_q_busy = true;
 }
 
@@ -73,264 +106,187 @@ static void queue_pop(void) {
   s_q_len--;
 }
 
-// 대기열에 넣고 보내기 (가득 차면 가장 오래된 것을 버림)
-static void queue_push(uint8_t v) {
+// 대기열에 넣고 보내기 (가득 차면 보내는 중이 아닌 가장 오래된 것을 버림)
+static QItem *queue_push(uint8_t type) {
   if (s_q_len == Q_MAX) {
-    if (s_q_busy) return;                     // 보내는 중인 것은 지우지 않음
-    queue_pop();
+    if (s_q_busy) {
+      for (int i = 2; i < s_q_len; i++) s_q[i - 1] = s_q[i];   // 맨 앞(보내는 중)은 두고 두 번째를 버림
+      s_q_len--;
+    } else {
+      queue_pop();
+    }
   }
-  s_q[s_q_len++] = v;
+  QItem *q = &s_q[s_q_len++];
+  q->type = type;
+  return q;
+}
+
+// 보낸 것이 도착함 → 다음 것
+static void outbox_sent(DictionaryIterator *it, void *ctx) {
+  if (s_q_busy) { s_q_busy = false; queue_pop(); }
   pump_queue();
 }
 
-// ── 폰으로 기록 보내기 ─────────────────────────────────
-// 기록 한 개를 CHUNK_SAMPLES씩 잘라서 차례로 보냄
-static void send_next_chunk(void) {
-  int total = (s_n + CHUNK_SAMPLES - 1) / CHUNK_SAMPLES;
-  if (s_send_chunk < 0 || s_send_chunk >= total) {
-    s_send_chunk = -1;
-    snprintf(s_send_status, sizeof(s_send_status), "phone OK");
-    layer_mark_dirty(s_canvas);
-    return;
-  }
-  DictionaryIterator *it;
-  if (app_message_outbox_begin(&it) != APP_MSG_OK) return;
-
-  int start = s_send_chunk * CHUNK_SAMPLES;
-  int count = s_n - start;
-  if (count > CHUNK_SAMPLES) count = CHUNK_SAMPLES;
-
-  dict_write_uint32(it, MESSAGE_KEY_CAP_ID, s_cap_id);
-  dict_write_cstring(it, MESSAGE_KEY_LABEL, LABELS[s_send_label]);
-  dict_write_int32(it, MESSAGE_KEY_CHUNK_INDEX, s_send_chunk);
-  dict_write_int32(it, MESSAGE_KEY_CHUNK_TOTAL, total);
-  dict_write_data(it, MESSAGE_KEY_DATA, (uint8_t *)&s_buf[start][0], count * 3 * sizeof(int16_t));
-  app_message_outbox_send();
-}
-
-// 보낸 것이 도착함: 기록 조각이면 다음 조각, 짧은 메시지면 대기열 다음 것
-static void outbox_sent(DictionaryIterator *it, void *ctx) {
-  if (s_send_chunk >= 0) {
-    s_send_chunk++;
-    send_next_chunk();
-    if (s_send_chunk < 0) pump_queue();       // 기록 전송이 끝났으면 밀린 메시지 보내기
-    return;
-  }
-  if (s_q_busy) {
-    s_q_busy = false;
-    queue_pop();
-    pump_queue();
-  }
-}
-
-// 못 보냄: 기록은 포기하고 표시 (그래프는 그대로 볼 수 있음), 짧은 메시지는 버리고 '폰 응답 없음' 표시
+// 못 보냄 → 버리고 '폰 응답 없음' 표시
 static void outbox_failed(DictionaryIterator *it, AppMessageResult reason, void *ctx) {
-  if (s_send_chunk >= 0) {
-    s_send_chunk = -1;
-    snprintf(s_send_status, sizeof(s_send_status), "phone FAIL");
-  } else if (s_q_busy) {
-    s_q_busy = false;
-    queue_pop();
-    s_phone_status = 0;
-    snprintf(s_phone_name, sizeof(s_phone_name), "폰 도우미 응답 없음");
-  }
+  if (s_q_busy) { s_q_busy = false; queue_pop(); }
+  s_phone_status = 0;
+  snprintf(s_phone_name, sizeof(s_phone_name), "폰 도우미 응답 없음");
   layer_mark_dirty(s_canvas);
   pump_queue();
 }
 
-// 도우미가 보낸 상태 받기
+// 도우미가 보낸 것 받기: PC 상태, 내 기준
 static void inbox_received(DictionaryIterator *it, void *ctx) {
   Tuple *st = dict_find(it, MESSAGE_KEY_STATUS);
   if (st) s_phone_status = st->value->uint8;
   Tuple *nm = dict_find(it, MESSAGE_KEY_NAME);
   if (nm) snprintf(s_phone_name, sizeof(s_phone_name), "%s", nm->value->cstring);
+
+  // 내 기준 받기 시작: 개수를 알려 주면 비우고 새로 받음
+  Tuple *tc = dict_find(it, MESSAGE_KEY_TPL_COUNT);
+  if (tc) {
+    s_extra_count = 0;
+    s_extra_expected = tc->value->int32;
+    gesture_set_extra((const int16_t (*)[G_WIN][3])s_extra, s_extra_label, 0);
+  }
+  // 내 기준 하나
+  Tuple *tl = dict_find(it, MESSAGE_KEY_TPL_LABEL);
+  Tuple *td = dict_find(it, MESSAGE_KEY_TPL_DATA);
+  if (tl && td && td->length == sizeof(s_extra[0]) && s_extra_count < MAX_EXTRA) {
+    memcpy(s_extra[s_extra_count], td->value->data, sizeof(s_extra[0]));
+    s_extra_label[s_extra_count] = tl->value->uint8;
+    s_extra_count++;
+    gesture_set_extra((const int16_t (*)[G_WIN][3])s_extra, s_extra_label, s_extra_count);
+  }
   layer_mark_dirty(s_canvas);
 }
 
-// ── 가속도 기록 ────────────────────────────────────────
-// 센서가 묶음으로 넘겨준 값을 버퍼에 쌓고, 2초가 차면 끝냄
-static void live_samples(AccelData *data, uint32_t num);
+// 방금 보정한 움직임을 시계의 내 기준에도 바로 넣기 (다음 LIVE 때 도우미가 다시 보내 줌)
+static void add_extra_now(uint8_t label, const int16_t (*win)[3]) {
+  if (s_extra_count >= MAX_EXTRA) return;
+  memcpy(s_extra[s_extra_count], win, sizeof(s_extra[0]));
+  s_extra_label[s_extra_count] = label;
+  s_extra_count++;
+  gesture_set_extra((const int16_t (*)[G_WIN][3])s_extra, s_extra_label, s_extra_count);
+}
+
+// ── 가속도 → 인식기 ────────────────────────────────────
+static void cal_captured(const int16_t (*win)[3]);
 
 static void accel_handler(AccelData *data, uint32_t num) {
-  if (s_state == STATE_LIVE) { live_samples(data, num); return; }
-  if (s_state != STATE_RECORDING) return;
-  for (uint32_t i = 0; i < num && s_n < CAPTURE_SAMPLES; i++) {
-    s_buf[s_n][0] = data[i].x;
-    s_buf[s_n][1] = data[i].y;
-    s_buf[s_n][2] = data[i].z;
-    s_n++;
-  }
-  if (s_n >= CAPTURE_SAMPLES) {
-    // 기록 끝: 센서 끄고, 진동 두 번, 결과 화면으로
-    accel_data_service_unsubscribe();
-    s_state = STATE_RESULT;
-    s_counts[s_label]++;
-    s_cap_id++;
-    vibes_double_pulse();
-    // 폰으로 전송 시작
-    s_send_label = s_label;
-    s_send_chunk = 0;
-    snprintf(s_send_status, sizeof(s_send_status), "sending...");
-    send_next_chunk();
-  }
-  layer_mark_dirty(s_canvas);
-}
-
-// 시작 진동이 끝난 뒤 실제 기록 시작
-static void start_recording(void *ctx) {
-  s_n = 0;
-  s_state = STATE_RECORDING;
-  accel_data_service_subscribe(BATCH_SIZE, accel_handler);
-  accel_service_set_sampling_rate(ACCEL_SAMPLING_100HZ);
-  layer_mark_dirty(s_canvas);
-}
-
-// ── 실시간 인식 ────────────────────────────────────────
-// 센서 값을 인식기에 하나씩 넣고, 제스처가 판단되면 화면 표시 + 짧은 진동
-static void live_samples(AccelData *data, uint32_t num) {
   for (uint32_t i = 0; i < num; i++) {
     GestureResult r;
-    if (gesture_push(&s_gesture, data[i].x, data[i].y, data[i].z, &r, -1)) {
+    if (!gesture_push(&s_gesture, data[i].x, data[i].y, data[i].z, &r, -1)) continue;
+
+    if (s_state == ST_LIVE) {
+      if (r.gesture < 0 || r.gesture == G_NONE) continue;   // 평소 손짓으로 판단 → 무시
       s_live_last = r.gesture;
       s_live_dist = r.distance;
       s_live_count++;
       vibes_short_pulse();
       queue_push((uint8_t)r.gesture);         // 도우미 → PC 방향키
+      pump_queue();
       layer_mark_dirty(s_canvas);
+    } else if (s_state == ST_CAL_GO) {
+      cal_captured((const int16_t (*)[3])s_gesture.last_win);
     }
+    // 메뉴·보정 대기 중의 움직임은 무시 (기준 자세만 계속 따라감)
   }
 }
 
-// LIVE 시작: 인식기 비우고 센서를 계속 켜 둠
-static void start_live(void) {
+// 센서 켜기/끄기 (LIVE·보정 화면에서만 켬)
+static void sensor_on(void) {
   gesture_reset(&s_gesture);
-  s_live_last = -1;
-  s_live_count = 0;
-  s_state = STATE_LIVE;
-  queue_push(MSG_HELLO);                      // 도우미에게 인사 → PC 연결 상태를 알려 줌
   accel_data_service_subscribe(BATCH_SIZE, accel_handler);
   accel_service_set_sampling_rate(ACCEL_SAMPLING_100HZ);
+}
+static void sensor_off(void) {
+  accel_data_service_unsubscribe();
+}
+
+// ── LIVE ───────────────────────────────────────────────
+static void start_live(void) {
+  s_live_last = -1;
+  s_live_count = 0;
+  s_state = ST_LIVE;
+  queue_push(MSG_HELLO);                      // 도우미에게 인사 → PC 상태와 내 기준을 보내 줌
+  pump_queue();
+  sensor_on();
   layer_mark_dirty(s_canvas);
 }
 
-// LIVE 끝: 센서 끄고 메뉴로
-static void stop_live(void) {
-  accel_data_service_unsubscribe();
-  s_state = STATE_READY;
+// ── 제스처 보정 ────────────────────────────────────────
+static void cal_timeout(void *ctx);
+
+// 보정 시작: 첫 동작부터
+static void start_cal(void) {
+  s_cal_step = 0;
+  s_cal_rep = 0;
+  snprintf(s_cal_msg, sizeof(s_cal_msg), "가운데 버튼을 누르고 동작하세요");
+  s_state = ST_CAL_READY;
+  sensor_on();
+  layer_mark_dirty(s_canvas);
+}
+
+// 한 번 등록이 끝나면 다음 차례로
+static void cal_advance(void) {
+  s_cal_rep++;
+  if (s_cal_rep >= CAL_REPEAT) {
+    s_cal_rep = 0;
+    s_cal_step++;
+  }
+  if (s_cal_step >= CAL_STEPS) {
+    s_state = ST_CAL_DONE;
+    sensor_off();
+    vibes_long_pulse();
+  } else {
+    s_state = ST_CAL_READY;
+  }
+}
+
+// "지금!" 뒤 움직임을 잡음 → 내 기준으로 저장
+static void cal_captured(const int16_t (*win)[3]) {
+  if (s_cal_timer) { app_timer_cancel(s_cal_timer); s_cal_timer = NULL; }
+  uint8_t label = (uint8_t)CAL_ORDER[s_cal_step];
+  QItem *q = queue_push(MSG_CAL);             // 도우미에 저장
+  q->label = label;
+  memcpy(q->win, win, sizeof(q->win));
+  pump_queue();
+  add_extra_now(label, win);                  // 시계에서도 바로 사용
+  vibes_double_pulse();
+  snprintf(s_cal_msg, sizeof(s_cal_msg), "%s %d번째 저장됨", CAL_NAMES[s_cal_step], s_cal_rep + 1);
+  cal_advance();
+  layer_mark_dirty(s_canvas);
+}
+
+// 기다리는 시간 안에 움직임이 없었음
+static void cal_timeout(void *ctx) {
+  s_cal_timer = NULL;
+  if (s_state != ST_CAL_GO) return;
+  if (CAL_ORDER[s_cal_step] == G_NONE) {
+    // 평소 손짓이 제스처로 안 잡힘 = 좋은 결과. 저장할 것은 없고 다음으로
+    snprintf(s_cal_msg, sizeof(s_cal_msg), "평소 손짓 %d번째: 잡히지 않음 (좋아요)", s_cal_rep + 1);
+    vibes_double_pulse();
+    cal_advance();
+  } else {
+    // 제스처가 안 잡힘: 횟수는 그대로, 다시
+    snprintf(s_cal_msg, sizeof(s_cal_msg), "움직임이 작아요. 조금 더 크게 다시!");
+    vibes_long_pulse();
+    s_state = ST_CAL_READY;
+  }
+  layer_mark_dirty(s_canvas);
+}
+
+// 가운데 버튼: 이번 동작 시작
+static void cal_go(void) {
+  s_state = ST_CAL_GO;
+  vibes_short_pulse();
+  s_cal_timer = app_timer_register(CAL_TIMEOUT_MS, cal_timeout, NULL);
   layer_mark_dirty(s_canvas);
 }
 
 // ── 화면 그리기 ────────────────────────────────────────
-// 값(mg)을 그래프 영역의 y 좌표로 바꿈
-static int value_to_y(int v, GRect r) {
-  if (v > GRAPH_RANGE_MG) v = GRAPH_RANGE_MG;
-  if (v < -GRAPH_RANGE_MG) v = -GRAPH_RANGE_MG;
-  int mid = r.origin.y + r.size.h / 2;
-  return mid - (v * (r.size.h / 2)) / GRAPH_RANGE_MG;
-}
-
-// 한 축의 꺾은선을 그림
-static void draw_axis(GContext *ctx, GRect r, int axis, GColor color) {
-  graphics_context_set_stroke_color(ctx, color);
-  graphics_context_set_stroke_width(ctx, 1);
-  for (int i = 1; i < s_n; i++) {
-    int x0 = r.origin.x + ((i - 1) * r.size.w) / CAPTURE_SAMPLES;
-    int x1 = r.origin.x + (i * r.size.w) / CAPTURE_SAMPLES;
-    graphics_draw_line(ctx,
-      GPoint(x0, value_to_y(s_buf[i - 1][axis], r)),
-      GPoint(x1, value_to_y(s_buf[i][axis], r)));
-  }
-}
-
-// 한 축에서 절댓값이 가장 큰 값을 부호와 함께 돌려줌
-static int peak_of(int axis) {
-  int best = 0;
-  for (int i = 0; i < s_n; i++) {
-    int v = s_buf[i][axis];
-    if (abs(v) > abs(best)) best = v;
-  }
-  return best;
-}
-
-// 결과 화면: 위에 동작 이름, 가운데 X(빨강)·Y(초록)·Z(파랑) 그래프, 아래 최대값
-static void draw_result(GContext *ctx, GRect b) {
-  char line[40];
-  GFont small = fonts_get_system_font(FONT_KEY_GOTHIC_18_BOLD);
-
-  snprintf(line, sizeof(line), "%s #%d  %s", LABELS[s_send_label], s_counts[s_send_label], s_send_status);
-  graphics_context_set_text_color(ctx, GColorBlack);
-  graphics_draw_text(ctx, line, small, GRect(4, 0, b.size.w - 8, 22),
-                     GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft, NULL);
-
-  GRect g = GRect(0, 26, b.size.w, 150);
-  // 0 기준선과 ±1G 보조선
-  graphics_context_set_stroke_color(ctx, GColorLightGray);
-  graphics_draw_line(ctx, GPoint(0, value_to_y(1000, g)), GPoint(b.size.w, value_to_y(1000, g)));
-  graphics_draw_line(ctx, GPoint(0, value_to_y(-1000, g)), GPoint(b.size.w, value_to_y(-1000, g)));
-  graphics_context_set_stroke_color(ctx, GColorDarkGray);
-  graphics_draw_line(ctx, GPoint(0, value_to_y(0, g)), GPoint(b.size.w, value_to_y(0, g)));
-
-  draw_axis(ctx, g, 0, GColorRed);
-  draw_axis(ctx, g, 1, GColorIslamicGreen);
-  draw_axis(ctx, g, 2, GColorBlue);
-
-  // 축별 최대값 (색깔 맞춰서)
-  int px = peak_of(0), py = peak_of(1), pz = peak_of(2);
-  int y0 = 180;
-  snprintf(line, sizeof(line), "X %d", px);
-  graphics_context_set_text_color(ctx, GColorRed);
-  graphics_draw_text(ctx, line, small, GRect(2, y0, 66, 22), GTextOverflowModeFill, GTextAlignmentLeft, NULL);
-  snprintf(line, sizeof(line), "Y %d", py);
-  graphics_context_set_text_color(ctx, GColorIslamicGreen);
-  graphics_draw_text(ctx, line, small, GRect(68, y0, 66, 22), GTextOverflowModeFill, GTextAlignmentLeft, NULL);
-  snprintf(line, sizeof(line), "Z %d", pz);
-  graphics_context_set_text_color(ctx, GColorBlue);
-  graphics_draw_text(ctx, line, small, GRect(134, y0, 66, 22), GTextOverflowModeFill, GTextAlignmentLeft, NULL);
-
-  graphics_context_set_text_color(ctx, GColorDarkGray);
-  graphics_draw_text(ctx, "SELECT: again  BACK: menu", fonts_get_system_font(FONT_KEY_GOTHIC_14),
-                     GRect(0, 206, b.size.w, 20), GTextOverflowModeFill, GTextAlignmentCenter, NULL);
-}
-
-// 대기 화면: 고른 동작 이름을 크게, 사용법을 작게
-static void draw_ready(GContext *ctx, GRect b) {
-  char line[32];
-  graphics_context_set_text_color(ctx, GColorBlack);
-  graphics_draw_text(ctx, "Hand PT Test", fonts_get_system_font(FONT_KEY_GOTHIC_24_BOLD),
-                     GRect(0, 6, b.size.w, 30), GTextOverflowModeFill, GTextAlignmentCenter, NULL);
-
-  graphics_context_set_text_color(ctx, GColorBlue);
-  graphics_draw_text(ctx, LABELS[s_label], fonts_get_system_font(FONT_KEY_BITHAM_42_BOLD),
-                     GRect(0, 66, b.size.w, 50), GTextOverflowModeFill, GTextAlignmentCenter, NULL);
-
-  if (s_label == LABEL_LIVE) {
-    snprintf(line, sizeof(line), "real-time test");
-  } else {
-    snprintf(line, sizeof(line), "recorded: %d", s_counts[s_label]);
-  }
-  graphics_context_set_text_color(ctx, GColorDarkGray);
-  graphics_draw_text(ctx, line, fonts_get_system_font(FONT_KEY_GOTHIC_18),
-                     GRect(0, 122, b.size.w, 22), GTextOverflowModeFill, GTextAlignmentCenter, NULL);
-
-  graphics_context_set_text_color(ctx, GColorBlack);
-  graphics_draw_text(ctx, (s_label == LABEL_LIVE) ? "UP/DOWN: menu\nSELECT: start" : "UP/DOWN: menu\nSELECT: record 2s",
-                     fonts_get_system_font(FONT_KEY_GOTHIC_18),
-                     GRect(0, 160, b.size.w, 44), GTextOverflowModeFill, GTextAlignmentCenter, NULL);
-}
-
-// 기록 중 화면: 크게 "GO!"와 진행 막대
-static void draw_recording(GContext *ctx, GRect b) {
-  const char *msg = (s_state == STATE_WAIT) ? "READY" : "GO!";
-  graphics_context_set_text_color(ctx, GColorRed);
-  graphics_draw_text(ctx, msg, fonts_get_system_font(FONT_KEY_BITHAM_42_BOLD),
-                     GRect(0, 70, b.size.w, 50), GTextOverflowModeFill, GTextAlignmentCenter, NULL);
-  graphics_draw_text(ctx, LABELS[s_label], fonts_get_system_font(FONT_KEY_GOTHIC_24_BOLD),
-                     GRect(0, 130, b.size.w, 30), GTextOverflowModeFill, GTextAlignmentCenter, NULL);
-  int w = (s_n * (b.size.w - 20)) / CAPTURE_SAMPLES;
-  graphics_context_set_fill_color(ctx, GColorRed);
-  graphics_fill_rect(ctx, GRect(10, 180, w, 10), 0, GCornerNone);
-}
-
 // 제스처별 글자 색
 static GColor gesture_color(int g) {
   switch (g) {
@@ -342,12 +298,28 @@ static GColor gesture_color(int g) {
   }
 }
 
-// LIVE 화면: 마지막 인식 결과를 크게, 차이값과 횟수를 작게
+// 글 한 줄 그리기 (가운데 정렬)
+static void text_c(GContext *ctx, const char *t, const char *font, GRect r, GColor c) {
+  graphics_context_set_text_color(ctx, c);
+  graphics_draw_text(ctx, t, fonts_get_system_font(font), r, GTextOverflowModeWordWrap, GTextAlignmentCenter, NULL);
+}
+
+// 메뉴 화면: 고른 항목을 크게
+static void draw_menu(GContext *ctx, GRect b) {
+  text_c(ctx, "Hand PT", FONT_KEY_GOTHIC_24_BOLD, GRect(0, 6, b.size.w, 30), GColorBlack);
+  text_c(ctx, MENU_NAMES[s_menu], FONT_KEY_GOTHIC_28_BOLD, GRect(0, 70, b.size.w, 40), GColorBlue);
+  char line[64];
+  snprintf(line, sizeof(line), "내 기준 %d개", s_extra_count);
+  text_c(ctx, s_menu == MENU_LIVE ? "PC로 슬라이드 넘기기" : "내 동작으로 기준 새로 등록",
+         FONT_KEY_GOTHIC_18, GRect(0, 116, b.size.w, 24), GColorDarkGray);
+  text_c(ctx, line, FONT_KEY_GOTHIC_18, GRect(0, 140, b.size.w, 24), GColorDarkGray);
+  text_c(ctx, "위·아래: 고르기\n가운데: 시작", FONT_KEY_GOTHIC_18, GRect(0, 172, b.size.w, 44), GColorBlack);
+}
+
+// LIVE 화면: PC 상태, 마지막 결과를 크게
 static void draw_live(GContext *ctx, GRect b) {
-  char line[32];
-  graphics_context_set_text_color(ctx, GColorDarkGray);
-  graphics_draw_text(ctx, "LIVE", fonts_get_system_font(FONT_KEY_GOTHIC_24_BOLD),
-                     GRect(0, 2, b.size.w, 30), GTextOverflowModeFill, GTextAlignmentCenter, NULL);
+  char line[64];
+  text_c(ctx, "LIVE", FONT_KEY_GOTHIC_24_BOLD, GRect(0, 2, b.size.w, 30), GColorDarkGray);
 
   // PC 연결 상태 (초록 = 연결됨, 빨강 = 문제)
   const char *pc = s_phone_name[0] ? s_phone_name : "폰 도우미 연결 중...";
@@ -356,10 +328,9 @@ static void draw_live(GContext *ctx, GRect b) {
   graphics_draw_text(ctx, pc, fonts_get_system_font(FONT_KEY_GOTHIC_18_BOLD),
                      GRect(4, 32, b.size.w - 8, 24), GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
 
-  const char *big = (s_live_last < 0) ? "..." : (s_live_last == LIVE_SELECT) ? "SELECT" : (s_live_last == LIVE_PREV) ? "PREV" : gesture_name(s_live_last);
-  graphics_context_set_text_color(ctx, gesture_color(s_live_last));
-  graphics_draw_text(ctx, big, fonts_get_system_font(FONT_KEY_BITHAM_42_BOLD),
-                     GRect(0, 74, b.size.w, 50), GTextOverflowModeFill, GTextAlignmentCenter, NULL);
+  const char *big = (s_live_last < 0) ? "..." : (s_live_last == LIVE_SELECT) ? "SELECT"
+                  : (s_live_last == LIVE_PREV) ? "PREV" : gesture_name(s_live_last);
+  text_c(ctx, big, FONT_KEY_BITHAM_42_BOLD, GRect(0, 74, b.size.w, 50), gesture_color(s_live_last));
 
   if (s_live_last == LIVE_SELECT || s_live_last == LIVE_PREV) {
     snprintf(line, sizeof(line), "#%d  button", s_live_count);
@@ -368,12 +339,45 @@ static void draw_live(GContext *ctx, GRect b) {
   } else {
     snprintf(line, sizeof(line), "waiting for gesture");
   }
-  graphics_context_set_text_color(ctx, GColorDarkGray);
-  graphics_draw_text(ctx, line, fonts_get_system_font(FONT_KEY_GOTHIC_18),
-                     GRect(0, 136, b.size.w, 22), GTextOverflowModeFill, GTextAlignmentCenter, NULL);
+  text_c(ctx, line, FONT_KEY_GOTHIC_18, GRect(0, 136, b.size.w, 22), GColorDarkGray);
 
-  graphics_draw_text(ctx, "UP:select  DOWN:prev  BACK:menu", fonts_get_system_font(FONT_KEY_GOTHIC_14),
-                     GRect(0, 206, b.size.w, 20), GTextOverflowModeFill, GTextAlignmentCenter, NULL);
+  // 내 기준 받는 중이면 표시
+  if (s_extra_expected > 0 && s_extra_count < s_extra_expected) {
+    snprintf(line, sizeof(line), "내 기준 받는 중 %d/%d", s_extra_count, s_extra_expected);
+  } else {
+    snprintf(line, sizeof(line), "내 기준 %d개", s_extra_count);
+  }
+  text_c(ctx, line, FONT_KEY_GOTHIC_14, GRect(0, 160, b.size.w, 18), GColorDarkGray);
+
+  text_c(ctx, "UP:select  DOWN:prev  BACK:menu", FONT_KEY_GOTHIC_14, GRect(0, 206, b.size.w, 20), GColorDarkGray);
+}
+
+// 제스처 보정 화면: 지금 동작, 몇 번째, 안내
+static void draw_cal(GContext *ctx, GRect b) {
+  char line[64];
+  if (s_state == ST_CAL_DONE) {
+    text_c(ctx, "보정 완료!", FONT_KEY_GOTHIC_28_BOLD, GRect(0, 60, b.size.w, 40), GColorIslamicGreen);
+    snprintf(line, sizeof(line), "내 기준 %d개", s_extra_count);
+    text_c(ctx, line, FONT_KEY_GOTHIC_18, GRect(0, 106, b.size.w, 24), GColorDarkGray);
+    text_c(ctx, "폰 도우미에 저장했어요\n뒤로: 메뉴", FONT_KEY_GOTHIC_18, GRect(0, 150, b.size.w, 44), GColorBlack);
+    return;
+  }
+  snprintf(line, sizeof(line), "제스처 보정 %d/%d", s_cal_step + 1, CAL_STEPS);
+  text_c(ctx, line, FONT_KEY_GOTHIC_18_BOLD, GRect(0, 2, b.size.w, 24), GColorDarkGray);
+
+  text_c(ctx, CAL_NAMES[s_cal_step], FONT_KEY_GOTHIC_28_BOLD, GRect(0, 26, b.size.w, 36),
+         gesture_color(CAL_ORDER[s_cal_step]));
+  snprintf(line, sizeof(line), "%d / %d", s_cal_rep + 1, CAL_REPEAT);
+  text_c(ctx, line, FONT_KEY_GOTHIC_24_BOLD, GRect(0, 62, b.size.w, 30), GColorBlack);
+  text_c(ctx, CAL_HINTS[s_cal_step], FONT_KEY_GOTHIC_18, GRect(4, 92, b.size.w - 8, 24), GColorDarkGray);
+
+  if (s_state == ST_CAL_GO) {
+    text_c(ctx, "지금!", FONT_KEY_BITHAM_42_BOLD, GRect(0, 120, b.size.w, 50), GColorRed);
+  } else {
+    text_c(ctx, s_cal_msg, FONT_KEY_GOTHIC_18, GRect(4, 122, b.size.w - 8, 44), GColorBlack);
+    text_c(ctx, "가운데: 시작", FONT_KEY_GOTHIC_18_BOLD, GRect(0, 172, b.size.w, 24), GColorBlue);
+  }
+  text_c(ctx, "BACK: 그만하기", FONT_KEY_GOTHIC_14, GRect(0, 206, b.size.w, 20), GColorDarkGray);
 }
 
 // 상태에 맞는 화면 그리기
@@ -382,67 +386,62 @@ static void canvas_update(Layer *layer, GContext *ctx) {
   graphics_context_set_fill_color(ctx, GColorWhite);
   graphics_fill_rect(ctx, b, 0, GCornerNone);
   switch (s_state) {
-    case STATE_READY:     draw_ready(ctx, b); break;
-    case STATE_WAIT:
-    case STATE_RECORDING: draw_recording(ctx, b); break;
-    case STATE_RESULT:    draw_result(ctx, b); break;
-    case STATE_LIVE:      draw_live(ctx, b); break;
+    case ST_MENU: draw_menu(ctx, b); break;
+    case ST_LIVE: draw_live(ctx, b); break;
+    default:      draw_cal(ctx, b); break;
   }
 }
 
 // ── 버튼 처리 ──────────────────────────────────────────
-// 가운데: 기록 시작 (기록 중이거나 폰 전송 중이면 무시)
+// 가운데: 메뉴에서는 시작, 보정에서는 이번 동작 시작
 static void select_click(ClickRecognizerRef rec, void *ctx) {
-  if (s_state == STATE_WAIT || s_state == STATE_RECORDING || s_state == STATE_LIVE) return;
-  if (s_send_chunk >= 0) return;
-  if (s_state == STATE_READY && s_label == LABEL_LIVE) { start_live(); return; }
-  if (s_state == STATE_RESULT && s_label == LABEL_LIVE) return;
-  s_state = STATE_WAIT;
-  vibes_short_pulse();
-  app_timer_register(START_DELAY_MS, start_recording, NULL);
-  layer_mark_dirty(s_canvas);
+  if (s_state == ST_MENU) {
+    if (s_menu == MENU_LIVE) start_live(); else start_cal();
+  } else if (s_state == ST_CAL_READY) {
+    cal_go();
+  }
 }
 
-// 위: LIVE 화면에서는 '선택', 대기 화면에서는 이전 메뉴
+// 위: LIVE 에서는 선택(Enter), 메뉴에서는 이전 항목
 static void up_click(ClickRecognizerRef rec, void *ctx) {
-  if (s_state == STATE_LIVE) {
+  if (s_state == ST_LIVE) {
     s_live_last = LIVE_SELECT;
     s_live_count++;
     vibes_short_pulse();
     queue_push(MSG_SELECT);                   // 도우미 → PC Enter
+    pump_queue();
     layer_mark_dirty(s_canvas);
-    return;
+  } else if (s_state == ST_MENU) {
+    s_menu = (s_menu + MENU_COUNT - 1) % MENU_COUNT;
+    layer_mark_dirty(s_canvas);
   }
-  if (s_state != STATE_READY) return;
-  s_label = (s_label + LABEL_COUNT - 1) % LABEL_COUNT;
-  layer_mark_dirty(s_canvas);
 }
 
-// 아래: LIVE 화면에서는 '이전'(PC에 ← 키), 대기 화면에서는 다음 메뉴
+// 아래: LIVE 에서는 이전(←), 메뉴에서는 다음 항목
 static void down_click(ClickRecognizerRef rec, void *ctx) {
-  if (s_state == STATE_LIVE) {
+  if (s_state == ST_LIVE) {
     s_live_last = LIVE_PREV;
     s_live_count++;
     vibes_short_pulse();
     queue_push(G_LEFT);                       // 도우미 → PC ← 키 (파워포인트 이전 슬라이드)
+    pump_queue();
     layer_mark_dirty(s_canvas);
-    return;
+  } else if (s_state == ST_MENU) {
+    s_menu = (s_menu + 1) % MENU_COUNT;
+    layer_mark_dirty(s_canvas);
   }
-  if (s_state != STATE_READY) return;
-  s_label = (s_label + 1) % LABEL_COUNT;
-  layer_mark_dirty(s_canvas);
 }
 
-// 뒤로: 결과 화면이면 대기 화면으로, 대기 화면이면 앱 종료
+// 뒤로: 메뉴에서는 앱 종료, 다른 화면에서는 메뉴로
 static void back_click(ClickRecognizerRef rec, void *ctx) {
-  if (s_state == STATE_LIVE) {
-    stop_live();
-  } else if (s_state == STATE_RESULT) {
-    s_state = STATE_READY;
-    layer_mark_dirty(s_canvas);
-  } else if (s_state == STATE_READY) {
+  if (s_state == ST_MENU) {
     window_stack_pop_all(true);
+    return;
   }
+  if (s_cal_timer) { app_timer_cancel(s_cal_timer); s_cal_timer = NULL; }
+  sensor_off();
+  s_state = ST_MENU;
+  layer_mark_dirty(s_canvas);
 }
 
 static void click_config(void *ctx) {
@@ -475,11 +474,11 @@ static void init(void) {
   light_set_color_rgb888(0x000000);
   app_focus_service_subscribe(focus_handler);
 
-  // 폰과 메시지 주고받기 준비 (보내는 쪽은 조각 하나가 들어갈 만큼)
+  // 폰과 메시지 주고받기 준비 (받는 쪽은 내 기준 하나가, 보내는 쪽은 보정 결과 하나가 들어갈 만큼)
   app_message_register_outbox_sent(outbox_sent);
   app_message_register_outbox_failed(outbox_failed);
   app_message_register_inbox_received(inbox_received);
-  app_message_open(192, 512);
+  app_message_open(512, 512);
 
   s_window = window_create();
   window_set_click_config_provider(s_window, click_config);
@@ -491,9 +490,9 @@ static void init(void) {
 }
 
 static void deinit(void) {
+  sensor_off();
   app_focus_service_unsubscribe();
   light_set_system_color();                   // 백라이트 색을 원래대로 (시스템도 자동으로 되돌리지만 확실히)
-  accel_data_service_unsubscribe();
   window_destroy(s_window);
 }
 

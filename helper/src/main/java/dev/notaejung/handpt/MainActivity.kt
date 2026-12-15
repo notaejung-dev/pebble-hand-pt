@@ -19,7 +19,7 @@ import android.widget.TextView
 import androidx.core.content.FileProvider
 
 /**
- * 첫 화면: 권한 → 키보드 켜기 → PC에서 찾게 하기 → PC 고르기 → 시험 버튼 → 기록 공유.
+ * 첫 화면: 권한 → 키보드 켜기 → PC에서 찾게 하기 → PC 고르기 → 시험 버튼 → 내 기준 보기·공유.
  * 화면은 코드로 직접 만듦 (단순하게). TV 리모컨 도우미 화면을 바탕으로 함.
  */
 @SuppressLint("MissingPermission", "SetTextI18n")
@@ -93,17 +93,17 @@ class MainActivity : Activity() {
         }
         root.addView(grid)
 
-        // 기록 (시계 기록 모드에서 보낸 가속도 값)
+        // 내 기준 (시계 '제스처 보정'으로 등록, 동작마다 최근 15개)
         root.addView(TextView(this).apply {
-            text = "제스처 기록"; textSize = 15f; setPadding(0, pad, 0, pad / 4)
+            text = "내 기준 (시계 '제스처 보정'으로 등록)"; textSize = 15f; setPadding(0, pad, 0, pad / 4)
         })
         recordView = TextView(this).apply { textSize = 15f }
         root.addView(recordView)
-        root.addView(button("기록 CSV 공유하기 (카톡·드라이브 등)") { shareRecords() })
-        root.addView(button("기록 모두 지우기") {
+        root.addView(button("내 기준 CSV 공유하기 (카톡·드라이브 등)") { shareRecords() })
+        root.addView(button("내 기준 모두 지우기") {
             AlertDialog.Builder(this)
-                .setMessage("기록 ${CaptureStore.count(this)}개를 모두 지울까요? 되돌릴 수 없어요.")
-                .setPositiveButton("지우기") { _, _ -> CaptureStore.clear(this); refresh() }
+                .setMessage("내 기준 ${TemplateStore.all(this).size}개를 모두 지울까요? 되돌릴 수 없어요.\n(기본 기준은 시계 앱에 그대로 있어요)")
+                .setPositiveButton("지우기") { _, _ -> TemplateStore.clear(this); refresh() }
                 .setNegativeButton("취소", null)
                 .show()
         })
@@ -146,7 +146,7 @@ class MainActivity : Activity() {
         val saved = HidKeyboard.savedHost(this) ?: "없음"
         statusView.text = "권한: $perm\n상태: $st\n저장된 PC: $saved"
         toggleBtn.text = if (KeyboardService.running) "2. 키보드 끄기" else "2. 키보드 켜기"
-        recordView.text = "저장된 기록: ${CaptureStore.count(this)}개"
+        recordView.text = TemplateStore.summary(this) + "\n(동작마다 최근 ${TemplateCodec.MAX_PER_LABEL}개, LIVE 를 켜면 시계로 보냄)"
         logView.text = "최근 기록 (새 것이 위):\n${HidKeyboard.historyText()}"
     }
 
@@ -163,15 +163,15 @@ class MainActivity : Activity() {
             .show()
     }
 
-    // 기록 CSV 를 다른 앱(카톡, 드라이브, 메일 등)으로 공유
+    // 내 기준 CSV 를 다른 앱(카톡, 드라이브, 메일 등)으로 공유
     private fun shareRecords() {
-        val f = CaptureStore.shareCopy(this) ?: run { toast("저장된 기록이 없어요"); return }
+        val f = TemplateStore.shareCopy(this) ?: run { toast("저장된 내 기준이 없어요"); return }
         val uri = FileProvider.getUriForFile(this, "dev.notaejung.handpt.files", f)
         val send = Intent(Intent.ACTION_SEND)
             .setType("text/csv")
             .putExtra(Intent.EXTRA_STREAM, uri)
             .putExtra(Intent.EXTRA_SUBJECT, f.name)
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        startActivity(Intent.createChooser(send, "기록 CSV 보내기"))
+        startActivity(Intent.createChooser(send, "내 기준 CSV 보내기"))
     }
 }

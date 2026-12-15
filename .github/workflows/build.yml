@@ -48,6 +48,53 @@ jobs:
           name: pbw
           path: build/pebble-hand-pt.pbw
 
+  # 시계 앱 화면 확인: 에뮬레이터에 설치하고 버튼을 눌러 가며 화면을 찍어 ci-watch 브랜치에 올림
+  # (에뮬레이터에는 폰·PC가 없어서 'PC 연결' 화면은 연결 실패 상태로 보임)
+  screens:
+    needs: [watch]
+    runs-on: ubuntu-24.04
+    continue-on-error: true
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: pbw
+      - uses: astral-sh/setup-uv@v6
+      - name: Pebble SDK + 가상 화면 설치
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libsdl2-2.0-0 libpixman-1-0 libglib2.0-0 xvfb > /dev/null
+          uv tool install pebble-tool
+          yes | pebble sdk install latest
+      - name: 화면 찍기
+        run: |
+          mkdir -p shots
+          export DISPLAY=:99
+          Xvfb :99 -screen 0 1024x768x24 & sleep 2
+          shot() { pebble screenshot --emulator emery --no-open "shots/$1.png" >> shots/emulator.log 2>&1 || echo "screenshot $1 failed" >> shots/emulator.log; }
+          btn() { pebble emu-button --emulator emery click "$1" >> shots/emulator.log 2>&1; sleep "${2:-1}"; }
+          (pebble install --emulator emery --logs pebble-hand-pt.pbw > shots/emulator-app.log 2>&1 &)
+          sleep 35
+          shot 01-menu-live
+          btn down;   shot 02-menu-cal
+          btn select; shot 03-cal-ready
+          btn select 0; shot 04-cal-go
+          sleep 3;    shot 05-cal-timeout
+          btn back;   btn up
+          btn select 2; shot 06-live
+          sleep 8;    shot 07-live-later
+          btn up;     shot 08-live-select
+          btn down;   shot 09-live-prev
+      - name: 화면을 ci-watch 브랜치에 올리기
+        if: always()
+        run: |
+          cd shots
+          git init -q -b ci-watch
+          git config user.name "ci"
+          git config user.email "ci@users.noreply.github.com"
+          git add -A
+          git commit -qm "watch screens ${GITHUB_SHA::7}"
+          git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" ci-watch
+
   helper:
     runs-on: ubuntu-latest
     steps:

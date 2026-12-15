@@ -8,9 +8,9 @@ import java.util.UUID
 
 /**
  * 시계 "Hand PT" 앱에서 오는 메시지를 받는 서비스.
- *  - CMD 1(인사): 시계 LIVE 화면이 막 열림 → 지금 PC 연결 상태를 보내 줌
+ *  - CMD 1(인사): 시계 LIVE 화면이 막 열림 → 지금 PC 연결 상태와 내 기준을 보내 줌
  *  - GESTURE n: 제스처(0 왼쪽, 1 오른쪽, 2 위, 3 아래) 또는 선택(4) → PC에 방향키·Enter 보냄
- *  - CAP_ID/LABEL/CHUNK_INDEX/CHUNK_TOTAL/DATA: 기록 조각 → 모아서 CSV 로 저장
+ *  - CAL_LABEL/CAL_DATA: 제스처 보정으로 새로 등록한 기준 → 저장
  */
 class HandPebbleService : BasePebbleListenerService() {
 
@@ -18,9 +18,6 @@ class HandPebbleService : BasePebbleListenerService() {
     private fun num(data: PebbleDictionary, key: UInt): Long? =
         (data[key]?.value as? Number)?.toLong()
             ?: data[key]?.value?.toString()?.toLongOrNull()
-
-    // 글 꺼내기
-    private fun text(data: PebbleDictionary, key: UInt): String? = data[key]?.value?.toString()
 
     // 바이트 값 꺼내기
     @OptIn(ExperimentalUnsignedTypes::class)
@@ -39,17 +36,11 @@ class HandPebbleService : BasePebbleListenerService() {
         WatchBridge.watchAppOpen = true
         val ctx = applicationContext
 
-        // 기록 조각
-        val capId = num(data, WatchBridge.K_CAP_ID)
-        val chunk = bytes(data, WatchBridge.K_DATA)
-        if (capId != null && chunk != null) {
-            CaptureStore.addChunk(
-                ctx, capId,
-                text(data, WatchBridge.K_LABEL) ?: "?",
-                num(data, WatchBridge.K_CHUNK_INDEX)?.toInt() ?: 0,
-                num(data, WatchBridge.K_CHUNK_TOTAL)?.toInt() ?: 1,
-                chunk,
-            )
+        // 제스처 보정 결과 (내 기준 하나)
+        val calLabel = num(data, WatchBridge.K_CAL_LABEL)
+        val calData = bytes(data, WatchBridge.K_CAL_DATA)
+        if (calLabel != null && calData != null) {
+            TemplateStore.add(ctx, calLabel.toInt(), calData)
             return ReceiveResult.Ack
         }
 
@@ -57,7 +48,10 @@ class HandPebbleService : BasePebbleListenerService() {
         if (!KeyboardService.running) runCatching { KeyboardService.start(ctx) }
         WatchBridge.listenForStatus(ctx)
 
-        if (num(data, WatchBridge.K_CMD) == 1L) WatchBridge.sendStatus(ctx, force = true)   // 인사
+        if (num(data, WatchBridge.K_CMD) == 1L) {                // 인사: 상태 + 내 기준
+            WatchBridge.sendStatus(ctx, force = true)
+            WatchBridge.sendTemplates(ctx)
+        }
 
         num(data, WatchBridge.K_GESTURE)?.toInt()?.let { id ->
             HidKeyboard.press(id) { ok, msg ->

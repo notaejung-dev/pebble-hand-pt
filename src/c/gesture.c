@@ -5,11 +5,23 @@
 #include "gesture.h"
 #include "gesture_templates.h"
 
-static const char *NAMES[G_COUNT] = { "LEFT", "RIGHT", "UP", "DOWN" };
+static const char *NAMES[G_COUNT + 1] = { "LEFT", "RIGHT", "UP", "DOWN", "NONE" };
+
+// 내 기준 (제스처 보정으로 등록, 폰 도우미가 보내 줌)
+static const int16_t (*s_extra)[G_WIN][3] = 0;
+static const uint8_t *s_extra_label = 0;
+static int s_extra_count = 0;
 
 // 제스처 이름 돌려주기
 const char *gesture_name(int g) {
-  return (g >= 0 && g < G_COUNT) ? NAMES[g] : "?";
+  return (g >= 0 && g <= G_NONE) ? NAMES[g] : "?";
+}
+
+// 내 기준 알려 주기
+void gesture_set_extra(const int16_t (*tpl)[G_WIN][3], const uint8_t *labels, int count) {
+  s_extra = tpl;
+  s_extra_label = labels;
+  s_extra_count = count;
 }
 
 // 인식기 비우기
@@ -54,6 +66,11 @@ static void classify(const int16_t (*win)[3], GestureResult *out, int exclude) {
     int32_t d = window_distance(win, G_TEMPLATES[t]);
     if (d < bd) { bd = d; bl = G_TEMPLATE_LABEL[t]; }
   }
+  // 내 기준도 같이 비교
+  for (int t = 0; t < s_extra_count; t++) {
+    int32_t d = window_distance(win, s_extra[t]);
+    if (d <= bd) { bd = d; bl = s_extra_label[t]; }   // 동점이면 내 기준 우선
+  }
   out->gesture = bl;
   out->distance = bd;
 }
@@ -75,6 +92,8 @@ int gesture_push(GestureState *s, int16_t x, int16_t y, int16_t z, GestureResult
       }
       s->capturing = 0;
       s->cool_until = s->n + G_COOLDOWN;
+      for (int k = 0; k < G_WIN; k++)
+        for (int c = 0; c < 3; c++) s->last_win[k][c] = win[k][c];
       classify((const int16_t (*)[3])win, out, exclude);
       return 1;
     }

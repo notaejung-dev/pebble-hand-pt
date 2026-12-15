@@ -43,23 +43,31 @@ class HelperTest {
         assertEquals(listOf(1), ids)
     }
 
-    @Test fun decodeLittleEndianInt16() {
-        // 시계가 보내는 모양: x, y, z 각각 int16 낮은 바이트 먼저
-        // (1000, -1000, -32768) / (0, 1, -1)
-        val b = byteArrayOf(
-            0xE8.toByte(), 0x03, 0x18, 0xFC.toByte(), 0x00, 0x80.toByte(),
-            0x00, 0x00, 0x01, 0x00, 0xFF.toByte(), 0xFF.toByte(),
-        )
-        val s = CaptureCodec.decode(b)
-        assertEquals(2, s.size)
-        assertArrayEquals(intArrayOf(1000, -1000, -32768), s[0])
-        assertArrayEquals(intArrayOf(0, 1, -1), s[1])
+    @Test fun templateBytesRoundTrip() {
+        // 시계가 보내는 모양: int16 150개, 낮은 바이트 먼저 (1000, -1000, -32768, 0, 1, -1, ...)
+        val v = IntArray(TemplateCodec.VALUES) { i -> listOf(1000, -1000, -32768, 0, 1, -1, 32767)[i % 7] }
+        val b = TemplateCodec.toBytes(v)
+        assertEquals(300, b.size)
+        assertEquals(0xE8.toByte(), b[0]); assertEquals(0x03.toByte(), b[1])     // 1000 = 0x03E8
+        assertArrayEquals(v, TemplateCodec.fromBytes(b))
+        assertEquals(null, TemplateCodec.fromBytes(ByteArray(10)))                // 크기가 틀리면 거부
     }
 
-    @Test fun csvMatchesOldFormat() {
-        val lines = CaptureCodec.csvLines(3, "LEFT", "2026-12-15T21:00:00",
-            listOf(intArrayOf(1, 2, 3), intArrayOf(-4, -5, -6)))
-        assertEquals("id,label,time,i,x,y,z", CaptureCodec.HEADER)
-        assertEquals(listOf("3,LEFT,2026-12-15T21:00:00,0,1,2,3", "3,LEFT,2026-12-15T21:00:00,1,-4,-5,-6"), lines)
+    @Test fun templateLineRoundTrip() {
+        val t = Template(2, "2026-12-15T23:00:00", IntArray(TemplateCodec.VALUES) { it - 75 })
+        val back = TemplateCodec.parseLine(TemplateCodec.toLine(t))!!
+        assertEquals(2, back.label)
+        assertEquals("2026-12-15T23:00:00", back.time)
+        assertArrayEquals(t.values, back.values)
+        assertEquals(null, TemplateCodec.parseLine("# 설명 줄"))
+    }
+
+    @Test fun keepNewestPerLabel() {
+        // 왼쪽 20개 + 위 3개 → 왼쪽은 마지막 15개만, 위는 3개 그대로, 순서 유지
+        val list = (0 until 20).map { Template(0, "L$it", IntArray(1)) } + (0 until 3).map { Template(2, "U$it", IntArray(1)) }
+        val kept = TemplateCodec.keepNewest(list, 15)
+        assertEquals(18, kept.size)
+        assertEquals("L5", kept.first().time)
+        assertEquals(listOf("U0", "U1", "U2"), kept.filter { it.label == 2 }.map { it.time })
     }
 }
