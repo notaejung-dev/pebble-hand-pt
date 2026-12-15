@@ -2,3 +2,6 @@ build/
 .lock-waf*
 node_modules/
 __pycache__/
+.gradle/
+local.properties
+*.keystore

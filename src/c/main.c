@@ -1,5 +1,7 @@
-// Hand PT Test — 손 제스처 가속도 기록용 테스트 앱 (Pebble Time 2 / emery)
+// Hand PT — 손 제스처 프레젠터 (Pebble Time 2 / emery)
 // 위·아래 버튼: 메뉴 고르기, 가운데 버튼: LIVE(실시간 인식) 시작 또는 2초 기록, 뒤로 버튼: 화면 닫기/앱 종료
+// LIVE: 인식한 제스처(와 위 버튼 '선택')를 폰 도우미 앱으로 보내면, 도우미가 PC에 방향키·Enter를 보냄
+// 기록: 2초 가속도 값을 폰 도우미 앱에 보내 저장 (도우미에서 CSV로 공유)
 #include <pebble.h>
 #include "gesture.h"
 
@@ -41,6 +43,45 @@ static int s_send_chunk = -1;                 // 보내는 중인 조각 번호 
 static int s_send_label = 0;
 static char s_send_status[24] = "";
 
+// 폰 도우미 상태 (도우미가 STATUS/NAME 으로 알려 줌)
+static int s_phone_status = -1;               // -1 모름, 0 도우미 꺼짐, 1 PC 연결됨, 2 PC 연결 안 됨, 3 블루투스 문제
+static char s_phone_name[72] = "";            // PC 이름 또는 짧은 안내 (도우미가 보낸 글, 한글 20자까지)
+
+// 도우미로 보낼 짧은 메시지 대기열 (제스처 0~3, 선택 4, 인사 MSG_HELLO)
+#define MSG_SELECT 4
+#define MSG_HELLO  100
+#define Q_MAX      8
+static uint8_t s_q[Q_MAX];
+static int s_q_len = 0;
+static bool s_q_busy = false;                 // 대기열 맨 앞 메시지를 보내는 중
+
+// 대기열 맨 앞을 보냄 (기록 전송 중이거나 이미 보내는 중이면 기다림)
+static void pump_queue(void) {
+  if (s_send_chunk >= 0 || s_q_busy || s_q_len == 0) return;
+  DictionaryIterator *it;
+  if (app_message_outbox_begin(&it) != APP_MSG_OK) return;
+  if (s_q[0] == MSG_HELLO) dict_write_uint8(it, MESSAGE_KEY_CMD, 1);
+  else dict_write_uint8(it, MESSAGE_KEY_GESTURE, s_q[0]);
+  if (app_message_outbox_send() == APP_MSG_OK) s_q_busy = true;
+}
+
+// 대기열 맨 앞 지우기
+static void queue_pop(void) {
+  if (s_q_len == 0) return;
+  for (int i = 1; i < s_q_len; i++) s_q[i - 1] = s_q[i];
+  s_q_len--;
+}
+
+// 대기열에 넣고 보내기 (가득 차면 가장 오래된 것을 버림)
+static void queue_push(uint8_t v) {
+  if (s_q_len == Q_MAX) {
+    if (s_q_busy) return;                     // 보내는 중인 것은 지우지 않음
+    queue_pop();
+  }
+  s_q[s_q_len++] = v;
+  pump_queue();
+}
+
 // ── 폰으로 기록 보내기 ─────────────────────────────────
 // 기록 한 개를 CHUNK_SAMPLES씩 잘라서 차례로 보냄
 static void send_next_chunk(void) {
@@ -66,18 +107,42 @@ static void send_next_chunk(void) {
   app_message_outbox_send();
 }
 
-// 조각 하나가 잘 갔으면 다음 조각
+// 보낸 것이 도착함: 기록 조각이면 다음 조각, 짧은 메시지면 대기열 다음 것
 static void outbox_sent(DictionaryIterator *it, void *ctx) {
   if (s_send_chunk >= 0) {
     s_send_chunk++;
     send_next_chunk();
+    if (s_send_chunk < 0) pump_queue();       // 기록 전송이 끝났으면 밀린 메시지 보내기
+    return;
+  }
+  if (s_q_busy) {
+    s_q_busy = false;
+    queue_pop();
+    pump_queue();
   }
 }
 
-// 못 보냈으면 포기하고 화면에 표시 (그래프는 그대로 볼 수 있음)
+// 못 보냄: 기록은 포기하고 표시 (그래프는 그대로 볼 수 있음), 짧은 메시지는 버리고 '폰 응답 없음' 표시
 static void outbox_failed(DictionaryIterator *it, AppMessageResult reason, void *ctx) {
-  s_send_chunk = -1;
-  snprintf(s_send_status, sizeof(s_send_status), "phone FAIL");
+  if (s_send_chunk >= 0) {
+    s_send_chunk = -1;
+    snprintf(s_send_status, sizeof(s_send_status), "phone FAIL");
+  } else if (s_q_busy) {
+    s_q_busy = false;
+    queue_pop();
+    s_phone_status = 0;
+    snprintf(s_phone_name, sizeof(s_phone_name), "폰 도우미 응답 없음");
+  }
+  layer_mark_dirty(s_canvas);
+  pump_queue();
+}
+
+// 도우미가 보낸 상태 받기
+static void inbox_received(DictionaryIterator *it, void *ctx) {
+  Tuple *st = dict_find(it, MESSAGE_KEY_STATUS);
+  if (st) s_phone_status = st->value->uint8;
+  Tuple *nm = dict_find(it, MESSAGE_KEY_NAME);
+  if (nm) snprintf(s_phone_name, sizeof(s_phone_name), "%s", nm->value->cstring);
   layer_mark_dirty(s_canvas);
 }
 
@@ -129,6 +194,7 @@ static void live_samples(AccelData *data, uint32_t num) {
       s_live_dist = r.distance;
       s_live_count++;
       vibes_short_pulse();
+      queue_push((uint8_t)r.gesture);         // 도우미 → PC 방향키
       layer_mark_dirty(s_canvas);
     }
   }
@@ -140,6 +206,7 @@ static void start_live(void) {
   s_live_last = -1;
   s_live_count = 0;
   s_state = STATE_LIVE;
+  queue_push(MSG_HELLO);                      // 도우미에게 인사 → PC 연결 상태를 알려 줌
   accel_data_service_subscribe(BATCH_SIZE, accel_handler);
   accel_service_set_sampling_rate(ACCEL_SAMPLING_100HZ);
   layer_mark_dirty(s_canvas);
@@ -279,7 +346,14 @@ static void draw_live(GContext *ctx, GRect b) {
   char line[32];
   graphics_context_set_text_color(ctx, GColorDarkGray);
   graphics_draw_text(ctx, "LIVE", fonts_get_system_font(FONT_KEY_GOTHIC_24_BOLD),
-                     GRect(0, 6, b.size.w, 30), GTextOverflowModeFill, GTextAlignmentCenter, NULL);
+                     GRect(0, 2, b.size.w, 30), GTextOverflowModeFill, GTextAlignmentCenter, NULL);
+
+  // PC 연결 상태 (초록 = 연결됨, 빨강 = 문제)
+  const char *pc = s_phone_name[0] ? s_phone_name : "폰 도우미 연결 중...";
+  graphics_context_set_text_color(ctx, s_phone_status == 1 ? GColorIslamicGreen
+                                       : (s_phone_status < 0 ? GColorDarkGray : GColorRed));
+  graphics_draw_text(ctx, pc, fonts_get_system_font(FONT_KEY_GOTHIC_18_BOLD),
+                     GRect(4, 32, b.size.w - 8, 24), GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
 
   const char *big = (s_live_last < 0) ? "..." : (s_live_last == LIVE_SELECT) ? "SELECT" : gesture_name(s_live_last);
   graphics_context_set_text_color(ctx, gesture_color(s_live_last));
@@ -334,6 +408,7 @@ static void up_click(ClickRecognizerRef rec, void *ctx) {
     s_live_last = LIVE_SELECT;
     s_live_count++;
     vibes_short_pulse();
+    queue_push(MSG_SELECT);                   // 도우미 → PC Enter
     layer_mark_dirty(s_canvas);
     return;
   }
@@ -384,7 +459,8 @@ static void init(void) {
   // 폰과 메시지 주고받기 준비 (보내는 쪽은 조각 하나가 들어갈 만큼)
   app_message_register_outbox_sent(outbox_sent);
   app_message_register_outbox_failed(outbox_failed);
-  app_message_open(64, 512);
+  app_message_register_inbox_received(inbox_received);
+  app_message_open(192, 512);
 
   s_window = window_create();
   window_set_click_config_provider(s_window, click_config);

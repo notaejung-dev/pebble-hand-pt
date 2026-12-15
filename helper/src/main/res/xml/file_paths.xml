@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 공유할 수 있는 폴더: 앱 안의 files/share (기록 CSV 를 여기 복사해서 공유) -->
+<paths>
+    <files-path name="share" path="share/" />
+</paths>

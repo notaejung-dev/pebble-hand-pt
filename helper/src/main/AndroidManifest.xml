@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- 블루투스: 안드로이드 11 이하용 옛 권한 -->
+    <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
+    <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30" />
+    <!-- 블루투스: 안드로이드 12 이상 (PC와 연결, PC가 폰을 찾게 하기) -->
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+    <uses-permission android:name="android.permission.BLUETOOTH_ADVERTISE" />
+    <!-- 키보드를 켜 두는 서비스와 그 알림 -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+    <application
+        android:label="Hand PT 도우미"
+        android:icon="@mipmap/ic_launcher"
+        android:allowBackup="false"
+        android:theme="@android:style/Theme.DeviceDefault.Light.NoActionBar">
+
+        <!-- 첫 화면: 권한, 켜기, PC 연결, 시험 버튼, 기록 공유 -->
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:launchMode="singleTop">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!-- 폰을 블루투스 키보드로 켜 두는 서비스 -->
+        <service
+            android:name=".KeyboardService"
+            android:exported="false"
+            android:foregroundServiceType="connectedDevice" />
+
+        <!-- 시계 Hand PT 앱과 주고받는 서비스 (Pebble 앱이 시계 앱이 열려 있는 동안 연결함) -->
+        <service
+            android:name=".HandPebbleService"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="io.rebble.pebblekit2.RECEIVE_DATA_FROM_WATCH" />
+            </intent-filter>
+        </service>
+
+        <!-- 기록 CSV 파일을 카톡·드라이브 등 다른 앱으로 공유할 때 쓰는 통로 -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="dev.notaejung.handpt.files"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
+    </application>
+</manifest>

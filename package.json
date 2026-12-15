@@ -1,29 +1,46 @@
 {
   "name": "pebble-hand-pt",
   "author": "TAEJUNG NOH",
-  "version": "0.1.0",
-  "keywords": ["pebble-app"],
+  "version": "0.5.0",
+  "keywords": [
+    "pebble-app"
+  ],
   "private": true,
   "dependencies": {},
   "pebble": {
-    "displayName": "Hand PT Test",
+    "displayName": "Hand PT",
     "uuid": "40d1d663-2321-4bcc-9852-2ea154df2045",
     "sdkVersion": "3",
-    "enableMultiJS": true,
-    "targetPlatforms": ["emery"],
-    "capabilities": ["configurable"],
+    "enableMultiJS": false,
+    "targetPlatforms": [
+      "emery"
+    ],
     "watchapp": {
       "watchface": false
     },
-    "messageKeys": [
-      "CAP_ID",
-      "LABEL",
-      "CHUNK_INDEX",
-      "CHUNK_TOTAL",
-      "DATA"
-    ],
+    "messageKeys": {
+      "CAP_ID": 1,
+      "LABEL": 2,
+      "CHUNK_INDEX": 3,
+      "CHUNK_TOTAL": 4,
+      "DATA": 5,
+      "CMD": 6,
+      "GESTURE": 7,
+      "STATUS": 8,
+      "NAME": 9
+    },
     "resources": {
       "media": []
+    },
+    "companionApp": {
+      "android": {
+        "url": "https://github.com/notaejung-dev/pebble-hand-pt/releases/latest",
+        "apps": [
+          {
+            "package": "dev.notaejung.handpt"
+          }
+        ]
+      }
     }
   }
 }
