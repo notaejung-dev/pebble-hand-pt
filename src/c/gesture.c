@@ -1,12 +1,11 @@
 // gesture.c — 손 제스처 실시간 인식
 // 방식: 기준 자세에서 크게 벗어나는 순간을 잡고, 그 앞뒤 0.5초 움직임을
 //       미리 기록해 둔 기준들(gesture_templates.h)과 비교해 가장 가까운 것으로 정함.
-//       모양이 LEFT/RIGHT/UP인데 같은 구간에 두 축이 동시에 크게 튄 충격이 있으면 박수로 고침
-//       (박수 직전 손 모으는 동작에서 시작점이 잡혀 모양만으론 헷갈리는 경우가 있어서)
+//       (선택은 제스처 대신 시계 버튼으로 함)
 #include "gesture.h"
 #include "gesture_templates.h"
 
-static const char *NAMES[G_COUNT] = { "LEFT", "RIGHT", "UP", "DOWN", "CLAP" };
+static const char *NAMES[G_COUNT] = { "LEFT", "RIGHT", "UP", "DOWN" };
 
 // 제스처 이름 돌려주기
 const char *gesture_name(int g) {
@@ -45,23 +44,6 @@ static int32_t window_distance(const int16_t (*p)[3], const int16_t (*q)[3]) {
   return best;
 }
 
-// 박수 충격 세기: 한 샘플 사이에 가장 크게 바뀐 축을 뺀 나머지 두 축 변화 합의 최댓값
-// (박수는 여러 축이 동시에 튀고, 휘젓는 동작은 주로 한 축만 크게 바뀜)
-static int32_t clap_impact(const int16_t (*win)[3]) {
-  int32_t best = 0;
-  for (int i = 1; i < G_WIN; i++) {
-    int32_t sum = 0, mx = 0;
-    for (int k = 0; k < 3; k++) {
-      int32_t d = (int32_t)win[i][k] - win[i - 1][k];
-      if (d < 0) d = -d;
-      sum += d;
-      if (d > mx) mx = d;
-    }
-    if (sum - mx > best) best = sum - mx;
-  }
-  return best;
-}
-
 // 잘라 낸 움직임을 기준들과 비교해서 판단
 static void classify(const int16_t (*win)[3], GestureResult *out, int exclude) {
   // 가장 가까운 기준 찾기
@@ -72,12 +54,8 @@ static void classify(const int16_t (*win)[3], GestureResult *out, int exclude) {
     int32_t d = window_distance(win, G_TEMPLATES[t]);
     if (d < bd) { bd = d; bl = G_TEMPLATE_LABEL[t]; }
   }
-  // 박수 보정 (DOWN은 끝날 때 충격이 생겨서 보정하지 않음)
-  int32_t imp = clap_impact(win);
-  if ((bl == G_LEFT || bl == G_RIGHT || bl == G_UP) && imp > G_CLAP_IMPACT) bl = G_CLAP;
   out->gesture = bl;
   out->distance = bd;
-  out->impact = imp;
 }
 
 // 값 한 개 넣기

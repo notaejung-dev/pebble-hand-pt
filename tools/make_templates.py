@@ -5,7 +5,8 @@
 import csv, glob, os, statistics
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-LABELS = ["LEFT", "RIGHT", "UP", "DOWN", "CLAP"]
+LABELS = ["LEFT", "RIGHT", "UP", "DOWN"]
+UNUSED = {"CLAP"}   # 예전에 기록했지만 지금은 인식하지 않는 동작 (선택은 버튼으로)
 
 # gesture.h 와 같은 값
 TRIG, BASE_FROM, BASE_TO, PRE, POST = 2500, 60, 30, 15, 35
@@ -63,6 +64,8 @@ def main():
     tpl = []          # (이름, 라벨번호, 창)
     streams = []      # PC 시험용
     for name, label, s in caps:
+        if label in UNUSED:
+            continue
         st = make_stream(s)
         if label not in LABELS:
             streams.append((name, label, -1, st))   # NONE 은 기준으로 쓰지 않음 (시험에만 씀)

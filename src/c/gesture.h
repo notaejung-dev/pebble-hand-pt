@@ -12,16 +12,14 @@
 #define G_SHIFT        5      // 비교할 때 앞뒤로 최대 0.05초씩 밀어 봄
 #define G_COOLDOWN     80     // 판단 후 0.8초 동안은 새로 감지하지 않음 (손 되돌리는 동작 무시)
 #define G_RING         128    // 최근 값 보관 크기 (2의 거듭제곱)
-#define G_CLAP_IMPACT  3200   // 한 샘플 사이 '가장 크게 바뀐 축을 뺀 나머지 두 축' 변화 합이 이보다 크면 박수 충격
 
 // 제스처 종류
-typedef enum { G_LEFT = 0, G_RIGHT, G_UP, G_DOWN, G_CLAP, G_COUNT } GestureId;
+typedef enum { G_LEFT = 0, G_RIGHT, G_UP, G_DOWN, G_COUNT } GestureId;
 
 // 판단 결과
 typedef struct {
   int gesture;     // GestureId, 판단 없으면 -1
   int distance;    // 가장 가까운 기준과의 차이 (작을수록 비슷)
-  int impact;      // 박수 충격 세기 (G_CLAP_IMPACT 넘으면 박수로 봄)
 } GestureResult;
 
 // 인식기 상태 (전역 하나만 씀)
