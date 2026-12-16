@@ -70,6 +70,8 @@ jobs:
       - name: 시계 앱 빌드 (자이로 에어 마우스 켬)
         run: |
           export PEBBLE_SDK="${GITHUB_WORKSPACE}/pebbleos/build-sdk/sdk-core/pebble"
+          # 자이로용 CMake 설정을 빌드할 때만 맨 위로 복사 (저장소에는 gyro/ 에만 둠)
+          cp app/gyro/CMakeLists.txt app/CMakeLists.txt
           cmake -S app -B build-app -G Ninja
           cmake --build build-app
           mkdir out
