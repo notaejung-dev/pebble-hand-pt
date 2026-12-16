@@ -13,6 +13,9 @@
 #define AM_SETTLE_MAX    200    // 켜고 2초 안에 가만히 있는 구간이 없으면 그때까지 평균으로 영점을 잡음
 #define AM_DEADZONE      1500   // 이보다 느린 회전(1.5도/초)일 때만 영점을 천천히 따라감
 #define AM_TIGHTEN       5000   // 손떨림 줄이기 기준: 초당 5°(GyroWiki 2D 예시값) 아래는 빠르기에 비례해 줄임
+#define AM_SMOOTH_TICKS  3      // 작은 움직임만 부드럽게: 최근 0.3초 평균을 씀
+#define AM_SMOOTH_LO     5000   //   초당 5° 아래면 전부 평균으로,
+#define AM_SMOOTH_HI     10000  //   초당 10° 넘으면 그대로(평균 안 함), 그 사이는 섞음 (큰 움직임은 늦어지지 않음)
 #define AM_DELAY_TICKS   1      // 이동량을 0.1초 늦게 내보냄 (그사이 클릭이 잡히면 손목 굽힌 움직임은 버림)
 #define AM_REWIND_TICKS  3      // 클릭이 잡히면 직전 0.3초 동안 내보낸 이동을 되돌려, 손목을 튕기기 전 자리에서 클릭
 #define AM_FREEZE_TICKS  3      // 클릭 뒤 0.3초 동안 커서를 멈춤 (손목이 돌아오는 움직임 무시)
@@ -70,6 +73,8 @@ typedef struct {
   int und_n;            // 방향을 못 정한 채 모은 틱 수
   int32_t und_h, und_v; // 방향을 정하기 전에 모은 회전량 (정하면 그쪽 것을 한꺼번에 내보냄)
   int32_t sw_acc;       // 방향 바꾸기를 기다리는 동안 모은 다른 쪽 회전량
+  int32_t sm_h[AM_SMOOTH_TICKS], sm_v[AM_SMOOTH_TICKS];  // 부드럽게 할 몫을 최근 0.3초 모아 둔 것
+  int sm_i;             // 그 고리에서 다음에 쓸 자리
   int freeze;           // 남은 멈춤 틱 수
   int pending_click;    // 생긴 클릭 (1 왼쪽, 2 오른쪽), 다음 틱에 내보냄
   int16_t pend_dx[AM_DELAY_TICKS], pend_dy[AM_DELAY_TICKS];

@@ -89,6 +89,16 @@ int main(void) {
   printf("  2초 동안: (%d, %d)\n", s.sx, s.sy);
   CHECK(s.sx > -15 && s.sx < 15 && s.sy > -15 && s.sy < 15, "1도/초 회전은 15픽셀 안쪽");
 
+  printf("[느린 미세 조정(7도/초)은 부드럽게 하되 버리지 않음: 멈추면 0.3초 안에 다 나옴]\n");
+  settle(&m);
+  s = (Sum){0};
+  feed(&m, 100, BX, BY, BZ + 7000, AX, AY, AZ, &s);     // 7도/초로 1초
+  feed(&m, 40, BX, BY, BZ, AX, AY, AZ, &s);             // 멈추고 0.4초 (늦춰 둔 것·모아 둔 것까지)
+  int fine_x = s.sx;
+  feed(&m, 100, BX, BY, BZ, AX, AY, AZ, &s);
+  printf("  7도/초 1초: %d px, 그 뒤 1초 더: %d px\n", fine_x, s.sx - fine_x);
+  CHECK(fine_x < -100 && s.sx == fine_x, "움직임이 남고, 멈춘 뒤엔 더 안 나옴");
+
   printf("[화면이 위를 볼 때: Z축으로 돌리면 좌우, Y축으로 돌리면 위아래 (자동 축)]\n");
   settle(&m);
   s = (Sum){0};

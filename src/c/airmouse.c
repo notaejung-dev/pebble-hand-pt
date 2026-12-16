@@ -56,9 +56,11 @@ static void clear_lock(AirMouse *m) {
   m->sw_acc = 0;
 }
 
-// 늦춰 둔 이동량과 픽셀 나머지를 모두 버림
+// 늦춰 둔 이동량과 픽셀 나머지를 모두 버림 (부드럽게 하려고 모아 둔 몫도)
 static void drop_motion(AirMouse *m) {
   for (int i = 0; i < AM_DELAY_TICKS; i++) { m->pend_dx[i] = 0; m->pend_dy[i] = 0; }
+  for (int i = 0; i < AM_SMOOTH_TICKS; i++) { m->sm_h[i] = 0; m->sm_v[i] = 0; }
+  m->sm_i = 0;
   m->frac_x = m->frac_y = 0;
   clear_lock(m);
 }
@@ -257,6 +259,25 @@ void airmouse_straighten(AirMouse *m, int32_t *sum_h, int32_t *sum_v) {
   if (m->lock == 1) *sum_h = h; else *sum_v = v;
 }
 
+// 작은 움직임만 부드럽게 (GyroWiki의 tiered smoothing)
+//   0.1초 평균 빠르기가 초당 5° 아래면 이번 움직임을 최근 0.3초 평균으로 바꾸고, 10° 넘으면 그대로 둠.
+//   그 사이는 빠를수록 그대로 쓰는 몫이 커짐. 평균으로 돌린 몫도 0.3초에 걸쳐 다 나가서 움직인 거리는 그대로
+static void smooth_tick(AirMouse *m, int32_t *sum_h, int32_t *sum_v) {
+  int64_t ah = *sum_h / AM_TICK, av = *sum_v / AM_TICK;        // 0.1초 평균 각속도(1000분의 1도/초)
+  int32_t mag = (int32_t)isqrt64((uint64_t)(ah * ah + av * av));
+  int32_t w = 1000;                                             // 그대로 쓰는 몫 (1000 = 전부)
+  if (mag <= AM_SMOOTH_LO) w = 0;
+  else if (mag < AM_SMOOTH_HI) w = (mag - AM_SMOOTH_LO) * 1000 / (AM_SMOOTH_HI - AM_SMOOTH_LO);
+  int32_t dh = (int32_t)((int64_t)*sum_h * w / 1000), dv = (int32_t)((int64_t)*sum_v * w / 1000);
+  m->sm_h[m->sm_i] = *sum_h - dh;
+  m->sm_v[m->sm_i] = *sum_v - dv;
+  m->sm_i = (m->sm_i + 1) % AM_SMOOTH_TICKS;
+  int32_t th = 0, tv = 0;
+  for (int i = 0; i < AM_SMOOTH_TICKS; i++) { th += m->sm_h[i]; tv += m->sm_v[i]; }
+  *sum_h = dh + th / AM_SMOOTH_TICKS;
+  *sum_v = dv + tv / AM_SMOOTH_TICKS;
+}
+
 int airmouse_gyro(AirMouse *m, int32_t gx, int32_t gy, int32_t gz, AirMouseOut *out) {
   int32_t g[3] = { gx, gy, gz };
   m->n_gyro++;
@@ -288,6 +309,10 @@ int airmouse_gyro(AirMouse *m, int32_t gx, int32_t gy, int32_t gz, AirMouseOut *
       for (int k = 0; k < 3; k++) m->bias[k] = m->still_sum[k] * 16 / (int32_t)m->still_n;
       if (m->has_neutral) {
         m->rezero_count++;
+        // 가만히 있던 동안 옛 영점으로 잰 이동량(흐름)은 모두 버림
+        //   (늦춰 둔 몫·부드럽게 하려고 모아 둔 몫이 다시 잡은 뒤에 조금씩 흘러나가지 않게)
+        drop_motion(m);
+        m->tick_sum[0] = m->tick_sum[1] = 0;
       } else {
         m->has_neutral = 1;
         m->tick_sum[0] = m->tick_sum[1] = 0;   // 영점 잡기 전 값은 이동에 쓰지 않음
@@ -338,6 +363,7 @@ int airmouse_gyro(AirMouse *m, int32_t gx, int32_t gy, int32_t gz, AirMouseOut *
   // 회전량 → 커서 이동 (+ 좌우 = 오른쪽, + 위아래 = 아래)
   //   (실제 방향이 반대면 폰 도우미의 '좌우 뒤집기'·'위아래 뒤집기'로 바꿈)
   if (m->straight) airmouse_straighten(m, &sum_h, &sum_v);   // 가로·세로 한쪽만 남김
+  smooth_tick(m, &sum_h, &sum_v);                             // 작은 움직임만 부드럽게
   int si = (m->speed >= 0 && m->speed < AM_SPEED_LEVELS) ? m->speed : AM_SPEED_DEFAULT;
   int32_t px = SPEED_PX_PER_DEG[si];
   m->frac_x += turn_to_px16(sum_h, px, m->accel);
