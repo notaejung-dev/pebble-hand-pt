@@ -40,13 +40,7 @@ class HelperTest {
             i += 1 + len
         }
         assertEquals(0, depth)
-        assertEquals(listOf(1, 2), ids)
-    }
-
-    @Test fun mouseReportClamps() {
-        // [버튼, 가로, 세로, 스크롤], 이동은 −127~127로 잘림
-        assertArrayEquals(byteArrayOf(1, 127, -127, 0), KeyMap.mouseReport(KeyMap.MOUSE_LEFT, 500, -500, 0))
-        assertArrayEquals(byteArrayOf(0, 5, -3, 0), KeyMap.mouseReport(0, 5, -3, 0))
+        assertEquals(listOf(1), ids)
     }
 
     @Test fun templateBytesRoundTrip() {

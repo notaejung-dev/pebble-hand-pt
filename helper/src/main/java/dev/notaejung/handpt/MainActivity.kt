@@ -29,8 +29,6 @@ class MainActivity : Activity() {
     private lateinit var recordView: TextView
     private lateinit var logView: TextView
     private lateinit var toggleBtn: Button
-    private lateinit var invXBtn: Button
-    private lateinit var invYBtn: Button
     private val onChange: () -> Unit = { runOnUiThread { refresh() } }
 
     // 필요한 권한 (안드로이드 12 이상은 블루투스 연결·검색 허용 권한이 따로 있음)
@@ -95,20 +93,6 @@ class MainActivity : Activity() {
         }
         root.addView(grid)
 
-        // 에어 마우스 설정 (커서가 반대로 가면 뒤집기)
-        root.addView(TextView(this).apply {
-            text = "에어 마우스 (커서가 반대로 가면 뒤집기)"; textSize = 15f; setPadding(0, pad, 0, pad / 4)
-        })
-        invXBtn = button("") {
-            HidKeyboard.setInvert(this, !HidKeyboard.invertX(this), HidKeyboard.invertY(this)); refresh()
-        }
-        invYBtn = button("") {
-            HidKeyboard.setInvert(this, HidKeyboard.invertX(this), !HidKeyboard.invertY(this)); refresh()
-        }
-        root.addView(invXBtn)
-        root.addView(invYBtn)
-        root.addView(button("마우스 시험: 오른쪽 아래로 조금 이동") { HidKeyboard.mouse(80, 40, 0) })
-
         // 내 기준 (시계 '제스처 보정'으로 등록, 동작마다 최근 15개)
         root.addView(TextView(this).apply {
             text = "내 기준 (시계 '제스처 보정'으로 등록)"; textSize = 15f; setPadding(0, pad, 0, pad / 4)
@@ -162,8 +146,6 @@ class MainActivity : Activity() {
         val saved = HidKeyboard.savedHost(this) ?: "없음"
         statusView.text = "권한: $perm\n상태: $st\n저장된 PC: $saved"
         toggleBtn.text = if (KeyboardService.running) "2. 키보드 끄기" else "2. 키보드 켜기"
-        invXBtn.text = "좌우 뒤집기: " + if (HidKeyboard.invertX(this)) "켜짐" else "꺼짐"
-        invYBtn.text = "위아래 뒤집기: " + if (HidKeyboard.invertY(this)) "켜짐" else "꺼짐"
         recordView.text = TemplateStore.summary(this) + "\n(동작마다 최근 ${TemplateCodec.MAX_PER_LABEL}개, LIVE 를 켜면 시계로 보냄)"
         logView.text = "최근 기록 (새 것이 위):\n${HidKeyboard.historyText()}"
     }

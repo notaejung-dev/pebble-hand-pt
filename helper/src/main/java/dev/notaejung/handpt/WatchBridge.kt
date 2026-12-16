@@ -20,7 +20,6 @@ import java.util.UUID
  *   STATUS=8, NAME=9 (폰→시계 상태)
  *   TPL_COUNT=10, TPL_LABEL=11, TPL_DATA=12 (폰→시계 내 기준)
  *   CAL_LABEL=13, CAL_DATA=14 (시계→폰 제스처 보정으로 새로 등록한 기준)
- *   MOUSE_DX=15, MOUSE_DY=16, MOUSE_BTN=17 (시계→폰 에어 마우스: 0.1초 이동량, 클릭 1왼쪽 2오른쪽)
  */
 object WatchBridge {
     val APP_UUID: UUID = UUID.fromString("40d1d663-2321-4bcc-9852-2ea154df2045")
@@ -34,9 +33,6 @@ object WatchBridge {
     private const val K_TPL_DATA = 12u
     const val K_CAL_LABEL = 13u
     const val K_CAL_DATA = 14u
-    const val K_MOUSE_DX = 15u
-    const val K_MOUSE_DY = 16u
-    const val K_MOUSE_BTN = 17u
 
     @Volatile var watchAppOpen = false
 

@@ -11,7 +11,6 @@ import java.util.UUID
  *  - CMD 1(인사): 시계 LIVE 화면이 막 열림 → 지금 PC 연결 상태와 내 기준을 보내 줌
  *  - GESTURE n: 제스처(0 왼쪽, 1 오른쪽, 2 위, 3 아래) 또는 선택(4) → PC에 방향키·Enter 보냄
  *  - CAL_LABEL/CAL_DATA: 제스처 보정으로 새로 등록한 기준 → 저장
- *  - MOUSE_DX/MOUSE_DY/MOUSE_BTN: 에어 마우스 이동·클릭 → PC 마우스
  */
 class HandPebbleService : BasePebbleListenerService() {
 
@@ -52,16 +51,6 @@ class HandPebbleService : BasePebbleListenerService() {
         if (num(data, WatchBridge.K_CMD) == 1L) {                // 인사: 상태 + 내 기준
             WatchBridge.sendStatus(ctx, force = true)
             WatchBridge.sendTemplates(ctx)
-        }
-
-        // 에어 마우스
-        val mdx = num(data, WatchBridge.K_MOUSE_DX)?.toInt()
-        val mdy = num(data, WatchBridge.K_MOUSE_DY)?.toInt()
-        val mbtn = num(data, WatchBridge.K_MOUSE_BTN)?.toInt()
-        if (mdx != null || mdy != null || mbtn != null) {
-            HidKeyboard.mouse(mdx ?: 0, mdy ?: 0, mbtn ?: 0)
-            WatchBridge.sendStatus(ctx)                                       // 상태가 바뀌었으면만
-            return ReceiveResult.Ack
         }
 
         num(data, WatchBridge.K_GESTURE)?.toInt()?.let { id ->

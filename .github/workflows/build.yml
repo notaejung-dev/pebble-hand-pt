@@ -26,8 +26,6 @@ jobs:
           python3 tools/make_templates.py
           gcc -O2 -Wall -I src/c tests/test_gesture.c src/c/gesture.c -o /tmp/test_gesture
           /tmp/test_gesture tests/streams.txt
-          gcc -O2 -Wall -I src/c tests/test_airmouse.c src/c/airmouse.c -o /tmp/test_airmouse
-          /tmp/test_airmouse
 
       # 파이썬·uv 준비 (pebble-tool 실행용)
       - uses: actions/setup-python@v5
@@ -77,19 +75,15 @@ jobs:
           (pebble install --emulator emery --logs pebble-hand-pt.pbw > shots/emulator-app.log 2>&1 &)
           sleep 35
           shot 01-menu-live
-          btn down;     shot 02-menu-mouse
-          btn select 1; shot 03-mouse-settle
-          sleep 2;      shot 04-mouse-moving
-          btn select;   shot 05-mouse-paused
-          btn up;       shot 06-mouse-speed
-          btn back;     btn down
-          shot 07-menu-cal
-          btn select;   shot 08-cal-ready
-          btn select 0; shot 09-cal-go
-          sleep 3;      shot 10-cal-timeout
-          btn back;     btn up;  btn up
-          btn select 2; shot 11-live
-          btn up;       shot 12-live-select
+          btn down;   shot 02-menu-cal
+          btn select; shot 03-cal-ready
+          btn select 0; shot 04-cal-go
+          sleep 3;    shot 05-cal-timeout
+          btn back;   btn up
+          btn select 2; shot 06-live
+          sleep 8;    shot 07-live-later
+          btn up;     shot 08-live-select
+          btn down;   shot 09-live-prev
       - name: 화면을 ci-watch 브랜치에 올리기
         if: always()
         run: |

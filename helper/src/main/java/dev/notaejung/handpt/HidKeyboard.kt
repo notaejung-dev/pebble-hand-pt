@@ -159,8 +159,7 @@ object HidKeyboard {
 
         // PC가 "지금 키 상태 알려 줘" 하고 물으면 "아무 키도 안 눌림"으로 답함
         override fun onGetReport(device: BluetoothDevice, type: Byte, id: Byte, bufferSize: Int) {
-            val size = if (id.toInt() == KeyMap.REPORT_MOUSE) 4 else 8
-            proxy?.replyReport(device, type, id, ByteArray(size))
+            proxy?.replyReport(device, type, id, ByteArray(8))
             log("PC가 키 상태를 물음 (보고서 $id)")
         }
 
@@ -195,7 +194,7 @@ object HidKeyboard {
                 proxy = hid
                 val sdp = BluetoothHidDeviceAppSdpSettings(
                     "Hand PT", "Pebble hand presenter", "notaejung",
-                    BluetoothHidDevice.SUBCLASS1_COMBO, KeyMap.DESCRIPTOR,   // 키보드 + 마우스
+                    BluetoothHidDevice.SUBCLASS1_KEYBOARD, KeyMap.DESCRIPTOR,
                 )
                 val ok = hid.registerApp(sdp, null, null, executor, callback)
                 log(if (ok) "키보드 등록 요청함" else "키보드 등록 실패 (이 폰이 HID 장치 기능을 막았을 수 있음)")
@@ -246,58 +245,6 @@ object HidKeyboard {
             host?.let { return it }
         }
         return null
-    }
-
-    // ---- 마우스 (에어 마우스) ----
-    private const val PREF_INV_X = "mouse_invert_x"
-    private const val PREF_INV_Y = "mouse_invert_y"
-
-    fun invertX(ctx: Context) = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(PREF_INV_X, false)
-    fun invertY(ctx: Context) = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(PREF_INV_Y, false)
-    fun setInvert(ctx: Context, x: Boolean, y: Boolean) {
-        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .putBoolean(PREF_INV_X, x).putBoolean(PREF_INV_Y, y).apply()
-    }
-
-    @Volatile private var mouseLogAt = 0L
-
-    /**
-     * 마우스 이동·클릭 (시계가 0.1초마다 보낸 이동량을 5번에 나눠 부드럽게 움직임).
-     * click: 0 없음, 1 왼쪽 클릭, 2 오른쪽 클릭. 가로·세로 뒤집기는 폰 설정을 따름
-     */
-    fun mouse(dx: Int, dy: Int, click: Int) {
-        val c = appCtx
-        val tx = if (c != null && invertX(c)) -dx else dx
-        val ty = if (c != null && invertY(c)) -dy else dy
-        scope.launch {
-            val p = proxy ?: return@launch
-            val h = ensureHost() ?: run { log("마우스: PC에 연결 안 됨"); return@launch }
-            if (tx != 0 || ty != 0) {
-                val steps = 5                                   // 0.1초를 20ms씩 5번
-                var sentX = 0; var sentY = 0
-                for (i in 1..steps) {
-                    val nx = tx * i / steps; val ny = ty * i / steps
-                    var ax = nx - sentX; var ay = ny - sentY
-                    while (ax != 0 || ay != 0) {                // 한 보고서에 ±127까지라 넘치면 쪼갬
-                        val cx = ax.coerceIn(-127, 127); val cy = ay.coerceIn(-127, 127)
-                        p.sendReport(h, KeyMap.REPORT_MOUSE, KeyMap.mouseReport(0, cx, cy, 0))
-                        ax -= cx; ay -= cy
-                    }
-                    sentX = nx; sentY = ny
-                    if (i < steps) delay(18)
-                }
-                // 이동 기록은 1초에 한 번만 (기록이 넘치지 않게)
-                val now = System.currentTimeMillis()
-                if (now - mouseLogAt > 1000) { mouseLogAt = now; log("마우스 이동 ($tx, $ty)") }
-            }
-            val btn = when (click) { 1 -> KeyMap.MOUSE_LEFT; 2 -> KeyMap.MOUSE_RIGHT; else -> 0 }
-            if (btn != 0) {
-                p.sendReport(h, KeyMap.REPORT_MOUSE, KeyMap.mouseReport(btn, 0, 0, 0))   // 누르고
-                delay(30)
-                p.sendReport(h, KeyMap.REPORT_MOUSE, KeyMap.mouseReport(0, 0, 0, 0))     // 뗌
-                log(if (btn == KeyMap.MOUSE_LEFT) "마우스 왼쪽 클릭" else "마우스 오른쪽 클릭")
-            }
-        }
     }
 
     /** 키 하나 누르고 떼기. 결과는 cb(성공 여부, 메시지)로 알려 줌 */

@@ -1,14 +1,11 @@
 // Hand PT — 손 제스처 프레젠터 (Pebble Time 2 / emery)
-// 메뉴: LIVE(실시간 인식) / 에어 마우스 / 제스처 보정(내 기준 새로 등록)
+// 메뉴: LIVE(실시간 인식) / 제스처 보정(내 기준 새로 등록)
 //  - LIVE: 인식한 제스처와 버튼을 폰 도우미 앱으로 보냄 → 도우미가 PC에 방향키·Enter 를 보냄
 //          위 버튼 = 선택(Enter), 아래 버튼 = 이전(←), 뒤로 = 메뉴
 //  - 제스처 보정: 왼쪽 → 오른쪽 → 위 → 아래 → 평소 손짓 순서로 5번씩 해서 내 기준을 등록
 //          등록한 기준은 폰 도우미에 저장되고, LIVE 를 켤 때 도우미가 시계로 보내 줌
-//  - 에어 마우스: 팔뚝 기울기로 PC 커서를 움직임 (조이스틱 방식), 손목을 탁 굽히면 왼쪽 클릭
-//          가운데 = 멈춤/다시 시작, 아래 = 오른쪽 클릭, 위 = 속도, 위 길게 = 클릭 감도
 #include <pebble.h>
 #include "gesture.h"
-#include "airmouse.h"
 
 // ── 설정값 ─────────────────────────────────────────────
 #define BATCH_SIZE       10           // 센서가 한 번에 넘겨주는 묶음 크기 (100Hz 에서 0.1초)
@@ -18,20 +15,14 @@
 
 // 메뉴
 #define MENU_LIVE  0
-#define MENU_MOUSE 1
-#define MENU_CAL   2
-#define MENU_COUNT 3
-static const char *MENU_NAMES[MENU_COUNT] = { "LIVE", "에어 마우스", "제스처 보정" };
-
-// 시계에 저장하는 설정 번호
-#define PK_MOUSE_SPEED 1
-#define PK_MOUSE_CLICK 2
+#define MENU_CAL   1
+#define MENU_COUNT 2
+static const char *MENU_NAMES[MENU_COUNT] = { "LIVE", "제스처 보정" };
 
 // 화면 상태
 typedef enum {
   ST_MENU,        // 메뉴
   ST_LIVE,        // 실시간 인식
-  ST_MOUSE,       // 에어 마우스
   ST_CAL_READY,   // 보정: 가운데 버튼 누르기를 기다림
   ST_CAL_GO,      // 보정: 동작을 기다리는 중
   ST_CAL_DONE     // 보정: 25번 모두 끝
@@ -70,10 +61,6 @@ static int s_live_last = -1;                  // 마지막 결과 (-1 = 아직 �
 static int s_live_dist = 0;                   // 그때 기준과의 차이
 static int s_live_count = 0;                  // 횟수
 
-// 에어 마우스 상태
-static AirMouse s_am;
-static char s_mouse_msg[48] = "";             // 마지막 클릭 안내
-
 // 제스처 보정 상태
 static int s_cal_step = 0;                    // 지금 동작 (CAL_ORDER 번호)
 static int s_cal_rep = 0;                     // 그 동작에서 등록한 횟수
@@ -89,12 +76,8 @@ static char s_phone_name[72] = "";            // PC 이름 또는 짧은 안내 
 #define MSG_SELECT 4
 #define MSG_HELLO  100
 #define MSG_CAL    101
-#define MSG_MOUSE  102
 #define Q_MAX      8
-typedef struct {
-  uint8_t type; uint8_t label; int16_t win[G_WIN][3];   // 보정 결과
-  int16_t dx, dy; uint8_t btn;                          // 에어 마우스
-} QItem;
+typedef struct { uint8_t type; uint8_t label; int16_t win[G_WIN][3]; } QItem;
 static QItem s_q[Q_MAX];
 static int s_q_len = 0;
 static bool s_q_busy = false;                 // 대기열 맨 앞을 보내는 중
@@ -107,10 +90,6 @@ static void pump_queue(void) {
   QItem *q = &s_q[0];
   if (q->type == MSG_HELLO) {
     dict_write_uint8(it, MESSAGE_KEY_CMD, 1);
-  } else if (q->type == MSG_MOUSE) {
-    dict_write_int16(it, MESSAGE_KEY_MOUSE_DX, q->dx);
-    dict_write_int16(it, MESSAGE_KEY_MOUSE_DY, q->dy);
-    if (q->btn) dict_write_uint8(it, MESSAGE_KEY_MOUSE_BTN, q->btn);
   } else if (q->type == MSG_CAL) {
     dict_write_uint8(it, MESSAGE_KEY_CAL_LABEL, q->label);
     dict_write_data(it, MESSAGE_KEY_CAL_DATA, (const uint8_t *)q->win, sizeof(q->win));
@@ -140,25 +119,6 @@ static QItem *queue_push(uint8_t type) {
   QItem *q = &s_q[s_q_len++];
   q->type = type;
   return q;
-}
-
-// 마우스 이동·클릭을 대기열에 넣기: 아직 안 보낸 마우스 메시지가 끝에 있으면 합쳐서 밀리지 않게
-static void queue_mouse(int16_t dx, int16_t dy, uint8_t btn) {
-  if (s_q_len > 0) {
-    QItem *last = &s_q[s_q_len - 1];
-    bool sending = s_q_busy && s_q_len == 1;  // 맨 앞(보내는 중)은 건드리지 않음
-    if (!sending && last->type == MSG_MOUSE && !(last->btn && btn)) {
-      int32_t nx = last->dx + dx, ny = last->dy + dy;
-      last->dx = (int16_t)(nx > 2000 ? 2000 : nx < -2000 ? -2000 : nx);
-      last->dy = (int16_t)(ny > 2000 ? 2000 : ny < -2000 ? -2000 : ny);
-      if (btn) last->btn = btn;
-      pump_queue();
-      return;
-    }
-  }
-  QItem *q = queue_push(MSG_MOUSE);
-  q->dx = dx; q->dy = dy; q->btn = btn;
-  pump_queue();
 }
 
 // 보낸 것이 도착함 → 다음 것
@@ -215,20 +175,6 @@ static void add_extra_now(uint8_t label, const int16_t (*win)[3]) {
 static void cal_captured(const int16_t (*win)[3]);
 
 static void accel_handler(AccelData *data, uint32_t num) {
-  if (s_state == ST_MOUSE) {
-    // 에어 마우스: 0.1초마다 이동량·클릭을 폰으로
-    for (uint32_t i = 0; i < num; i++) {
-      AirMouseOut o;
-      if (!airmouse_sample(&s_am, data[i].x, data[i].y, data[i].z, &o)) continue;
-      if (o.dx || o.dy || o.click) queue_mouse(o.dx, o.dy, o.click);
-      if (o.click == 1) {
-        vibes_short_pulse();
-        snprintf(s_mouse_msg, sizeof(s_mouse_msg), "왼쪽 클릭! (흔들림 %d)", s_am.last_peak);
-      }
-      layer_mark_dirty(s_canvas);             // 흔들림 세기 표시를 0.1초마다 새로
-    }
-    return;
-  }
   for (uint32_t i = 0; i < num; i++) {
     GestureResult r;
     if (!gesture_push(&s_gesture, data[i].x, data[i].y, data[i].z, &r, -1)) continue;
@@ -265,17 +211,6 @@ static void start_live(void) {
   s_live_count = 0;
   s_state = ST_LIVE;
   queue_push(MSG_HELLO);                      // 도우미에게 인사 → PC 상태와 내 기준을 보내 줌
-  pump_queue();
-  sensor_on();
-  layer_mark_dirty(s_canvas);
-}
-
-// ── 에어 마우스 ────────────────────────────────────────
-static void start_mouse(void) {
-  airmouse_reset(&s_am);
-  snprintf(s_mouse_msg, sizeof(s_mouse_msg), "자세를 잡고 0.3초 기다리세요");
-  s_state = ST_MOUSE;
-  queue_push(MSG_HELLO);                      // 도우미에게 인사 → PC 상태를 알려 줌
   pump_queue();
   sensor_on();
   layer_mark_dirty(s_canvas);
@@ -375,8 +310,7 @@ static void draw_menu(GContext *ctx, GRect b) {
   text_c(ctx, MENU_NAMES[s_menu], FONT_KEY_GOTHIC_28_BOLD, GRect(0, 70, b.size.w, 40), GColorBlue);
   char line[64];
   snprintf(line, sizeof(line), "내 기준 %d개", s_extra_count);
-  text_c(ctx, s_menu == MENU_LIVE ? "PC로 슬라이드 넘기기"
-             : s_menu == MENU_MOUSE ? "팔 기울기로 PC 커서 움직이기" : "내 동작으로 기준 새로 등록",
+  text_c(ctx, s_menu == MENU_LIVE ? "PC로 슬라이드 넘기기" : "내 동작으로 기준 새로 등록",
          FONT_KEY_GOTHIC_18, GRect(0, 116, b.size.w, 24), GColorDarkGray);
   text_c(ctx, line, FONT_KEY_GOTHIC_18, GRect(0, 140, b.size.w, 24), GColorDarkGray);
   text_c(ctx, "위·아래: 고르기\n가운데: 시작", FONT_KEY_GOTHIC_18, GRect(0, 172, b.size.w, 44), GColorBlack);
@@ -418,37 +352,6 @@ static void draw_live(GContext *ctx, GRect b) {
   text_c(ctx, "UP:select  DOWN:prev  BACK:menu", FONT_KEY_GOTHIC_14, GRect(0, 206, b.size.w, 20), GColorDarkGray);
 }
 
-// 에어 마우스 화면: PC 상태, 움직임/멈춤, 속도·감도, 흔들림 세기
-static void draw_mouse(GContext *ctx, GRect b) {
-  char line[64];
-  text_c(ctx, "에어 마우스", FONT_KEY_GOTHIC_24_BOLD, GRect(0, 0, b.size.w, 30), GColorDarkGray);
-
-  const char *pc = s_phone_name[0] ? s_phone_name : "폰 도우미 연결 중...";
-  graphics_context_set_text_color(ctx, s_phone_status == 1 ? GColorIslamicGreen
-                                       : (s_phone_status < 0 ? GColorDarkGray : GColorRed));
-  graphics_draw_text(ctx, pc, fonts_get_system_font(FONT_KEY_GOTHIC_18_BOLD),
-                     GRect(4, 28, b.size.w - 8, 24), GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
-
-  const char *st = !s_am.has_neutral ? "자세 잡는 중" : s_am.paused ? "멈춤" : "움직이는 중";
-  text_c(ctx, st, FONT_KEY_GOTHIC_28_BOLD, GRect(0, 54, b.size.w, 36),
-         s_am.paused ? GColorRed : GColorBlue);
-
-  snprintf(line, sizeof(line), "속도 %d/%d   클릭 감도 %d/%d", s_am.speed + 1, AM_SPEED_LEVELS,
-           s_am.click_level + 1, AM_CLICK_LEVELS);
-  text_c(ctx, line, FONT_KEY_GOTHIC_18, GRect(0, 92, b.size.w, 22), GColorBlack);
-
-  // 흔들림 세기: 클릭 동작이 기준을 넘는지, 조종할 때는 안 넘는지 보면서 감도를 맞춤
-  snprintf(line, sizeof(line), "흔들림 %d / 클릭 기준 %d", s_am.last_peak,
-           airmouse_click_threshold(s_am.click_level));
-  text_c(ctx, line, FONT_KEY_GOTHIC_18, GRect(0, 114, b.size.w, 22),
-         s_am.last_peak > airmouse_click_threshold(s_am.click_level) ? GColorRed : GColorDarkGray);
-
-  text_c(ctx, s_mouse_msg, FONT_KEY_GOTHIC_18_BOLD, GRect(4, 138, b.size.w - 8, 24), GColorIslamicGreen);
-
-  text_c(ctx, "가운데 멈춤  아래 오른쪽클릭\n위 속도  위 길게 클릭감도", FONT_KEY_GOTHIC_14,
-         GRect(0, 190, b.size.w, 36), GColorDarkGray);
-}
-
 // 제스처 보정 화면: 지금 동작, 몇 번째, 안내
 static void draw_cal(GContext *ctx, GRect b) {
   char line[64];
@@ -485,7 +388,6 @@ static void canvas_update(Layer *layer, GContext *ctx) {
   switch (s_state) {
     case ST_MENU: draw_menu(ctx, b); break;
     case ST_LIVE: draw_live(ctx, b); break;
-    case ST_MOUSE: draw_mouse(ctx, b); break;
     default:      draw_cal(ctx, b); break;
   }
 }
@@ -494,27 +396,14 @@ static void canvas_update(Layer *layer, GContext *ctx) {
 // 가운데: 메뉴에서는 시작, 보정에서는 이번 동작 시작
 static void select_click(ClickRecognizerRef rec, void *ctx) {
   if (s_state == ST_MENU) {
-    if (s_menu == MENU_LIVE) start_live();
-    else if (s_menu == MENU_MOUSE) start_mouse();
-    else start_cal();
-  } else if (s_state == ST_MOUSE) {
-    airmouse_toggle_pause(&s_am);             // 멈춤 / 다시 시작(지금 자세가 새 기준)
-    vibes_short_pulse();
-    snprintf(s_mouse_msg, sizeof(s_mouse_msg), "%s", s_am.paused ? "멈춤: 가운데로 다시 시작" : "지금 자세가 새 기준");
-    layer_mark_dirty(s_canvas);
+    if (s_menu == MENU_LIVE) start_live(); else start_cal();
   } else if (s_state == ST_CAL_READY) {
     cal_go();
   }
 }
 
-// 위: LIVE 에서는 선택(Enter), 에어 마우스에서는 속도, 메뉴에서는 이전 항목
+// 위: LIVE 에서는 선택(Enter), 메뉴에서는 이전 항목
 static void up_click(ClickRecognizerRef rec, void *ctx) {
-  if (s_state == ST_MOUSE) {
-    s_am.speed = (s_am.speed + 1) % AM_SPEED_LEVELS;
-    persist_write_int(PK_MOUSE_SPEED, s_am.speed);
-    layer_mark_dirty(s_canvas);
-    return;
-  }
   if (s_state == ST_LIVE) {
     s_live_last = LIVE_SELECT;
     s_live_count++;
@@ -528,24 +417,8 @@ static void up_click(ClickRecognizerRef rec, void *ctx) {
   }
 }
 
-// 위 길게: 에어 마우스에서 클릭 감도
-static void up_long(ClickRecognizerRef rec, void *ctx) {
-  if (s_state != ST_MOUSE) return;
-  s_am.click_level = (s_am.click_level + 1) % AM_CLICK_LEVELS;
-  persist_write_int(PK_MOUSE_CLICK, s_am.click_level);
-  vibes_short_pulse();
-  layer_mark_dirty(s_canvas);
-}
-
-// 아래: LIVE 에서는 이전(←), 에어 마우스에서는 오른쪽 클릭, 메뉴에서는 다음 항목
+// 아래: LIVE 에서는 이전(←), 메뉴에서는 다음 항목
 static void down_click(ClickRecognizerRef rec, void *ctx) {
-  if (s_state == ST_MOUSE) {
-    airmouse_right_click(&s_am);              // 다음 0.1초 결과로 오른쪽 클릭이 나감
-    vibes_short_pulse();
-    snprintf(s_mouse_msg, sizeof(s_mouse_msg), "오른쪽 클릭!");
-    layer_mark_dirty(s_canvas);
-    return;
-  }
   if (s_state == ST_LIVE) {
     s_live_last = LIVE_PREV;
     s_live_count++;
@@ -574,7 +447,6 @@ static void back_click(ClickRecognizerRef rec, void *ctx) {
 static void click_config(void *ctx) {
   window_single_click_subscribe(BUTTON_ID_SELECT, select_click);
   window_single_click_subscribe(BUTTON_ID_UP, up_click);
-  window_long_click_subscribe(BUTTON_ID_UP, 600, up_long, NULL);
   window_single_click_subscribe(BUTTON_ID_DOWN, down_click);
   window_single_click_subscribe(BUTTON_ID_BACK, back_click);
 }
@@ -597,12 +469,6 @@ static void focus_handler(bool in_focus) {
 }
 
 static void init(void) {
-  // 에어 마우스 설정 불러오기 (속도·클릭 감도)
-  s_am.speed = persist_exists(PK_MOUSE_SPEED) ? persist_read_int(PK_MOUSE_SPEED) : AM_SPEED_DEFAULT;
-  s_am.click_level = persist_exists(PK_MOUSE_CLICK) ? persist_read_int(PK_MOUSE_CLICK) : AM_CLICK_DEFAULT;
-  if (s_am.speed < 0 || s_am.speed >= AM_SPEED_LEVELS) s_am.speed = AM_SPEED_DEFAULT;
-  if (s_am.click_level < 0 || s_am.click_level >= AM_CLICK_LEVELS) s_am.click_level = AM_CLICK_DEFAULT;
-
   // 앱이 켜져 있는 동안 백라이트 빛을 없앰: 손목을 흔들어 불이 켜져도 색을 검정으로 칠해 빛이 안 나게 함
   // (백라이트를 강제로 끄는 기능은 SDK에 없음. 컬러 백라이트 시계에서만 효과, 앱을 나가면 시스템이 원래 색으로 되돌림)
   light_set_color_rgb888(0x000000);
