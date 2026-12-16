@@ -1,7 +1,7 @@
 {
   "name": "pebble-hand-pt",
   "author": "TAEJUNG NOH",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "keywords": [
     "pebble-app"
   ],
@@ -27,7 +27,10 @@
       "TPL_LABEL": 11,
       "TPL_DATA": 12,
       "CAL_LABEL": 13,
-      "CAL_DATA": 14
+      "CAL_DATA": 14,
+      "MOUSE_DX": 15,
+      "MOUSE_DY": 16,
+      "MOUSE_BTN": 17
     },
     "resources": {
       "media": []
