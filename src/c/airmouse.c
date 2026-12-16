@@ -2,20 +2,32 @@
 #include "airmouse.h"
 
 // 속도 단계별 기본 배율: 1도 돌릴 때 커서 픽셀 수 (천천히 돌릴 때 기준)
-// 3단계(기본)에서 천천히 10도 돌리면 약 250픽셀, 빠르게 휙 돌리면 더 멀리 감
+// 3단계(기본)에서 천천히 10도 돌리면 약 230픽셀, 빠르게 휙 돌리면 조금 더 멀리 감
 static const int32_t SPEED_PX_PER_DEG[AM_SPEED_LEVELS] = { 10, 15, 22, 32, 45 };
 // 빨리 돌릴수록 더 멀리: 이 각속도(도/초)마다 배율이 1배씩 늘어남
-#define AM_ACCEL_DPS 60
+#define AM_ACCEL_DPS 100
 // 클릭 감도 단계별 흔들림 기준 (mg). 0단계 = 세게 굽혀야 클릭, 3단계 = 살짝만 굽혀도 클릭
 // (기록해 둔 평소 손짓 40개의 순간 흔들림이 583~1685 → 기본 1단계 1700 은 그보다 조금 위)
 static const int CLICK_THR[AM_CLICK_LEVELS] = { 2400, 1700, 1200, 800 };
 
-// 축 잇기 방법: {좌우에 쓰는 축, 위아래에 쓰는 축} (0 X, 1 Y, 2 Z)
-static const uint8_t AXES[AM_AXIS_MODES][2] = { {2, 1}, {2, 0}, {1, 2}, {0, 2}, {1, 0}, {0, 1} };
+// 축 잇기 방법: {좌우에 쓰는 축, 위아래에 쓰는 축} (0 X, 1 Y, 2 Z, -1 = 자동)
+static const int8_t AXES[AM_AXIS_MODES][2] = { {-1, -1}, {2, 1}, {2, 0}, {1, 2}, {0, 2}, {1, 0}, {0, 1} };
 static const char *AXIS_NAMES[AM_AXIS_MODES] = {
+  "자동(중력 기준)",
   "좌우 Z / 위아래 Y", "좌우 Z / 위아래 X", "좌우 Y / 위아래 Z",
   "좌우 X / 위아래 Z", "좌우 Y / 위아래 X", "좌우 X / 위아래 Y",
 };
+
+// 정수 제곱근 (math 라이브러리 없이 벡터 길이 계산)
+static uint32_t isqrt64(uint64_t v) {
+  uint64_t r = 0, bit = (uint64_t)1 << 62;
+  while (bit > v) bit >>= 2;
+  while (bit) {
+    if (v >= r + bit) { v -= r + bit; r = (r >> 1) + bit; } else { r >>= 1; }
+    bit >>= 2;
+  }
+  return (uint32_t)r;
+}
 
 static int clamp_axis(int axis) {
   return (axis >= 0 && axis < AM_AXIS_MODES) ? axis : AM_AXIS_DEFAULT;
@@ -40,10 +52,11 @@ static void drop_motion(AirMouse *m) {
 void airmouse_reset(AirMouse *m) {
   int speed = m->speed, cl = m->click_level, axis = m->axis;
   for (int k = 0; k < 3; k++) {
-    m->lp[k] = 0; m->bias[k] = 0; m->settle_sum[k] = 0;
+    m->lp[k] = 0; m->grav[k] = 0; m->bias[k] = 0; m->settle_sum[k] = 0;
     m->rate_sum[k] = 0; m->last_rate[k] = 0;
   }
   m->tick_sum[0] = m->tick_sum[1] = 0;
+  m->pitch_dir[0] = 1000; m->pitch_dir[1] = 0;   // 처음엔 화면이 위를 볼 때 값(위아래 = Y축 회전)
   m->n_acc = 0;
   m->n_gyro = 0;
   m->click_block_until = 0;
@@ -75,9 +88,12 @@ void airmouse_accel(AirMouse *m, int16_t x, int16_t y, int16_t z) {
 
   // 1) 천천히 따라가는 평균 (중력 방향, 약 0.08초 반응)
   if (m->n_acc == 0) {
-    for (int k = 0; k < 3; k++) m->lp[k] = a[k] * 16;
+    for (int k = 0; k < 3; k++) { m->lp[k] = a[k] * 16; m->grav[k] = a[k] * 16; }
   } else {
-    for (int k = 0; k < 3; k++) m->lp[k] += (a[k] * 16 - m->lp[k]) / 8;
+    for (int k = 0; k < 3; k++) {
+      m->lp[k] += (a[k] * 16 - m->lp[k]) / 8;
+      m->grav[k] += (a[k] * 16 - m->grav[k]) / 16;   // 중력 방향: 약 0.16초 반응 (손 움직임에 덜 흔들림)
+    }
   }
   m->n_acc++;
 
@@ -119,6 +135,34 @@ static int32_t turn_to_px16(int32_t sum, int32_t px_per_deg) {
   return (int32_t)(mdeg < 0 ? -v : v);
 }
 
+// 각속도(시계 기준 X·Y·Z)를 커서 좌우·위아래 회전 속도로 바꿈
+//   자동 모드: 가속도로 잰 중력(아래) 방향을 기준으로
+//     좌우 = 중력 축을 도는 회전 (위에서 볼 때 시계 방향 = 오른쪽)
+//     위아래 = 팔뚝(시계 X축, 9시→3시)을 아래로 숙이는 회전 (= 커서 아래)
+//   → 손목을 엎든 세우든 같은 손짓이 같은 커서 방향이 됨. 팔뚝을 도는 비틀기는 커서에 안 씀
+//   (시계를 오른손에 차면 위아래가 거꾸로 나오므로 폰 도우미의 '위아래 뒤집기'를 씀)
+void airmouse_project(AirMouse *m, const int32_t r[3], int32_t *rate_h, int32_t *rate_v) {
+  int h = airmouse_axis_h(m->axis), v = airmouse_axis_v(m->axis);
+  if (h >= 0) {                      // 고정 모드: 좌우 = 그 축 회전의 반대 부호, 위아래 = 그 축 회전
+    *rate_h = -r[h];
+    *rate_v = r[v];
+    return;
+  }
+  int64_t gx = m->grav[0] / 16, gy = m->grav[1] / 16, gz = m->grav[2] / 16;
+  if (m->n_acc == 0) { gx = 0; gy = 0; gz = -1000; }   // 가속도가 아직 없으면 화면이 위를 본다고 봄
+  uint32_t glen = isqrt64((uint64_t)(gx * gx + gy * gy + gz * gz));
+  if (glen < AM_GRAV_MIN) { gx = 0; gy = 0; gz = -1000; glen = 1000; }
+  // 좌우: 각속도를 중력(아래) 방향에 내린 값
+  *rate_h = (int32_t)((r[0] * gx + r[1] * gy + r[2] * gz) / (int64_t)glen);
+  // 위아래: 회전축 = 팔뚝(X) × 아래 = (0, -gz, gy). 팔이 거의 수직이면 직전 축을 씀
+  uint32_t clen = isqrt64((uint64_t)(gy * gy + gz * gz));
+  if (clen >= AM_GRAV_MIN) {
+    m->pitch_dir[0] = (int32_t)(-gz * 1000 / (int64_t)clen);
+    m->pitch_dir[1] = (int32_t)(gy * 1000 / (int64_t)clen);
+  }
+  *rate_v = (int32_t)(((int64_t)r[1] * m->pitch_dir[0] + (int64_t)r[2] * m->pitch_dir[1]) / 1000);
+}
+
 int airmouse_gyro(AirMouse *m, int32_t gx, int32_t gy, int32_t gz, AirMouseOut *out) {
   int32_t g[3] = { gx, gy, gz };
   m->n_gyro++;
@@ -142,9 +186,10 @@ int airmouse_gyro(AirMouse *m, int32_t gx, int32_t gy, int32_t gz, AirMouseOut *
     }
     m->rate_sum[k] += r[k];
   }
-  int h = airmouse_axis_h(m->axis), v = airmouse_axis_v(m->axis);
-  m->tick_sum[0] += deadzone(r[h]);
-  m->tick_sum[1] += deadzone(r[v]);
+  int32_t rate_h, rate_v;
+  airmouse_project(m, r, &rate_h, &rate_v);
+  m->tick_sum[0] += deadzone(rate_h);
+  m->tick_sum[1] += deadzone(rate_v);
 
   if (m->n_gyro % AM_TICK != 0) return 0;
 
@@ -162,12 +207,10 @@ int airmouse_gyro(AirMouse *m, int32_t gx, int32_t gy, int32_t gz, AirMouseOut *
     return 1;
   }
 
-  // 회전량 → 커서 이동
-  //   좌우: 축 방향으로 + 회전(위에서 볼 때 반시계)이면 커서 왼쪽 → 부호를 뒤집음
-  //   위아래: + 회전이면 커서 아래
+  // 회전량 → 커서 이동 (+ 좌우 = 오른쪽, + 위아래 = 아래)
   //   (실제 방향이 반대면 폰 도우미의 '좌우 뒤집기'·'위아래 뒤집기'로 바꿈)
   int32_t px = SPEED_PX_PER_DEG[(m->speed >= 0 && m->speed < AM_SPEED_LEVELS) ? m->speed : AM_SPEED_DEFAULT];
-  m->frac_x += -turn_to_px16(sum_h, px);
+  m->frac_x += turn_to_px16(sum_h, px);
   m->frac_y += turn_to_px16(sum_v, px);
   int16_t cx = (int16_t)(m->frac_x / 16);    // 픽셀 (나머지는 다음 틱으로)
   int16_t cy = (int16_t)(m->frac_y / 16);

@@ -54,19 +54,19 @@ int main(void) {
   feed(&m, 200, BX + 1000, BY - 1000, BZ + 1000, AX, AY, AZ, &s);
   CHECK(s.sx == 0 && s.sy == 0, "1도/초 회전은 안 움직임");
 
-  printf("[Z축으로 돌리면 좌우, Y축으로 돌리면 위아래 (기본 축)]\n");
+  printf("[화면이 위를 볼 때: Z축으로 돌리면 좌우, Y축으로 돌리면 위아래 (자동 축)]\n");
   settle(&m);
   s = (Sum){0};
   feed(&m, 100, BX, BY, BZ + 20000, AX, AY, AZ, &s);     // Z축 + 방향 20도/초로 1초
   feed(&m, 30, BX, BY, BZ, AX, AY, AZ, &s);              // 멈춤 (늦춰 둔 이동량 내보내기)
   printf("  Z +20도/초 1초: (%d, %d)\n", s.sx, s.sy);
-  CHECK(s.sx < -300 && s.sy == 0, "왼쪽으로 300픽셀 넘게, 위아래는 0");
+  CHECK(s.sx < -300 && s.sy > -30 && s.sy < 30, "왼쪽으로 300픽셀 넘게, 위아래는 거의 0 (시계가 조금 기울어진 만큼만)");
   settle(&m);
   s = (Sum){0};
   feed(&m, 100, BX, BY + 20000, BZ, AX, AY, AZ, &s);
   feed(&m, 30, BX, BY, BZ, AX, AY, AZ, &s);
   printf("  Y +20도/초 1초: (%d, %d)\n", s.sx, s.sy);
-  CHECK(s.sy > 300 && s.sx == 0, "아래로 300픽셀 넘게, 좌우는 0");
+  CHECK(s.sy > 300 && s.sx > -30 && s.sx < 30, "아래로 300픽셀 넘게, 좌우는 거의 0");
 
   printf("[손을 멈추면 커서도 바로 멈춤 (가속도 방식과 다른 점)]\n");
   settle(&m);
@@ -88,13 +88,43 @@ int main(void) {
   CHECK(-slow.sx > 100 && -fast.sx > -slow.sx * 2, "빠르게 돌리면 2배 넘게 멀리");
 
   printf("[축 잇기 방법 바꾸기]\n");
-  m.axis = 1;   // 좌우 Z, 위아래 X
+  m.axis = 2;   // 좌우 Z, 위아래 X (고정)
   settle(&m);
   s = (Sum){0};
   feed(&m, 100, BX + 20000, BY + 20000, BZ, AX, AY, AZ, &s);
   feed(&m, 30, BX, BY, BZ, AX, AY, AZ, &s);
-  CHECK(s.sy > 300 && s.sx == 0, "1번 방법: X축 회전이 위아래, Y축 회전은 무시");
+  CHECK(s.sy > 300 && s.sx == 0, "2번 방법: X축 회전이 위아래, Y축 회전은 무시");
   m.axis = AM_AXIS_DEFAULT;
+
+  printf("[손목을 세워 찼을 때(엄지가 위, 화면이 옆)도 같은 손짓 = 같은 커서 방향 (자동 축)]\n");
+  // 이때 중력은 시계 -Y 쪽: 몸을 오른쪽으로 돌리는 회전 = -Y축 회전, 팔을 아래로 숙이는 회전 = -Z축 회전
+  airmouse_reset(&m);
+  feed(&m, 50, BX, BY, BZ, 50, -1000, -100, NULL);
+  s = (Sum){0};
+  feed(&m, 100, BX, BY - 20000, BZ, 50, -1000, -100, &s);
+  feed(&m, 30, BX, BY, BZ, 50, -1000, -100, &s);
+  printf("  오른쪽으로 돌림: (%d, %d)\n", s.sx, s.sy);
+  CHECK(s.sx > 300 && s.sy > -30 && s.sy < 30, "커서 오른쪽, 위아래는 거의 0");
+  airmouse_reset(&m);
+  feed(&m, 50, BX, BY, BZ, 50, -1000, -100, NULL);
+  s = (Sum){0};
+  feed(&m, 100, BX, BY, BZ - 20000, 50, -1000, -100, &s);
+  feed(&m, 30, BX, BY, BZ, 50, -1000, -100, &s);
+  printf("  아래로 숙임: (%d, %d)\n", s.sx, s.sy);
+  CHECK(s.sy > 300 && s.sx > -30 && s.sx < 30, "커서 아래, 좌우는 거의 0");
+  printf("[화면이 위를 볼 때 같은 손짓 비교]\n");
+  settle(&m);
+  s = (Sum){0};
+  feed(&m, 100, BX, BY, BZ - 20000, AX, AY, AZ, &s);   // 오른쪽으로 돌림 = 이때는 -Z축 회전
+  feed(&m, 30, BX, BY, BZ, AX, AY, AZ, &s);
+  CHECK(s.sx > 300, "오른쪽으로 돌리면 커서 오른쪽");
+  printf("[팔뚝 비틀기(X축 회전)는 자동 축에서 커서를 안 움직임]\n");
+  settle(&m);
+  s = (Sum){0};
+  feed(&m, 100, BX + 30000, BY, BZ, AX, AY, AZ, &s);
+  feed(&m, 30, BX, BY, BZ, AX, AY, AZ, &s);
+  printf("  비틀기: (%d, %d)\n", s.sx, s.sy);
+  CHECK(s.sx > -40 && s.sx < 40 && s.sy > -40 && s.sy < 40, "거의 안 움직임");
 
   printf("[손목 굽히기(짧은 흔들림) = 왼쪽 클릭, 그 순간 움직임은 버림]\n");
   settle(&m);

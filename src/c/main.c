@@ -36,7 +36,7 @@ static const char *MENU_NAMES[MENU_COUNT] = { "LIVE", "제스처 보정" };
 // 시계에 저장하는 설정 번호
 #define PK_MOUSE_SPEED 1
 #define PK_MOUSE_CLICK 2
-#define PK_MOUSE_AXIS  3
+#define PK_MOUSE_AXIS  4            // 축 설정 (3번은 자동 축 이전 값이라 안 씀: 새 기본값 자동으로 시작)
 
 // 화면 상태
 typedef enum {
