@@ -112,6 +112,27 @@ int main(void) {
   feed(&m, 30, BX, BY, BZ, 50, -1000, -100, &s);
   printf("  아래로 숙임: (%d, %d)\n", s.sx, s.sy);
   CHECK(s.sy > 300 && s.sx > -30 && s.sx < 30, "커서 아래, 좌우는 거의 0");
+  printf("[손을 앞으로 내밀어 시계가 비스듬히 기운 자세 (태정님 자세)]\n");
+  // 중력(아래) = (-200, -680, -700) mg: 손목이 45도쯤 기울고 팔이 조금 들림
+  // 오른쪽으로 돌림 = 아래 방향 축 회전 20도/초, 아래로 숙임 = (팔뚝 X × 아래) 축 회전 20도/초
+  {
+    const int GX = -200, GY = -680, GZ = -700;     // 길이 약 1000
+    // X × 아래 = (0, -GZ, GY) = (0, 700, -680), 길이 약 976
+    airmouse_reset(&m);
+    feed(&m, 50, BX, BY, BZ, GX, GY, GZ, NULL);
+    s = (Sum){0};
+    feed(&m, 100, BX + GX * 20, BY + GY * 20, BZ + GZ * 20, GX, GY, GZ, &s);
+    feed(&m, 30, BX, BY, BZ, GX, GY, GZ, &s);
+    printf("  오른쪽으로 돌림: (%d, %d)\n", s.sx, s.sy);
+    CHECK(s.sx > 300 && s.sy > -30 && s.sy < 30, "커서 오른쪽, 위아래는 거의 0");
+    airmouse_reset(&m);
+    feed(&m, 50, BX, BY, BZ, GX, GY, GZ, NULL);
+    s = (Sum){0};
+    feed(&m, 100, BX, BY + 700 * 20000 / 976, BZ - 680 * 20000 / 976, GX, GY, GZ, &s);
+    feed(&m, 30, BX, BY, BZ, GX, GY, GZ, &s);
+    printf("  아래로 숙임: (%d, %d)\n", s.sx, s.sy);
+    CHECK(s.sy > 300 && s.sx > -30 && s.sx < 30, "커서 아래, 좌우는 거의 0");
+  }
   printf("[화면이 위를 볼 때 같은 손짓 비교]\n");
   settle(&m);
   s = (Sum){0};
