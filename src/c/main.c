@@ -719,7 +719,7 @@ static void init(void) {
   if (s_am.axis < 0 || s_am.axis >= AM_AXIS_MODES) s_am.axis = AM_AXIS_DEFAULT;
   // 가속 설정 불러오기 (가운데 두 번으로 바꾼 값, 처음엔 가속 없음)
   s_am.accel = persist_exists(PK_MOUSE_ACCEL) ? (persist_read_int(PK_MOUSE_ACCEL) ? 1 : 0) : AM_ACCEL_DEFAULT;
-  s_am.straight = 1;                          // 가로·세로로만 움직임 (대각선 없음)
+  s_am.straight = 0;                          // 가로·세로로만 움직이기는 끔 (태정님 요청으로 취소, 대각선 허용)
 
   // 앱이 켜져 있는 동안 백라이트 빛을 없앰: 손목을 흔들어 불이 켜져도 색을 검정으로 칠해 빛이 안 나게 함
   // (백라이트를 강제로 끄는 기능은 SDK에 없음. 컬러 백라이트 시계에서만 효과, 앱을 나가면 시스템이 원래 색으로 되돌림)

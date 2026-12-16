@@ -4,6 +4,8 @@
 #include "airmouse.h"
 
 static int fails = 0;
+// 다른 축 이동이 주 이동의 10% 아래인지 (시험용 시계가 6°쯤 기울어 있어 그만큼은 섞임)
+#define SMALL_VS(a, main) (((a) < 0 ? -(a) : (a)) * 10 < ((main) < 0 ? -(main) : (main)))
 #define CHECK(cond, msg) do { if (cond) printf("  통과: %s\n", msg); else { printf("  실패: %s\n", msg); fails++; } } while (0)
 
 // 시계를 가만히 둔 가속도 (화면이 위)
@@ -80,11 +82,12 @@ int main(void) {
   feed(&m, 50, BX, BY, BZ, AX, AY, AZ, NULL);
   CHECK(m.has_neutral, "0.5초 가만히 있으면 다시 잡힘");
 
-  printf("[손떨림 정도(1도/초)는 무시]\n");
+  printf("[손떨림 정도(1도/초)는 크게 줄어 거의 안 움직임 (잘라 내지 않고 줄임)]\n");
   settle(&m);
   s = (Sum){0};
   feed(&m, 200, BX + 1000, BY - 1000, BZ + 1000, AX, AY, AZ, &s);
-  CHECK(s.sx == 0 && s.sy == 0, "1도/초 회전은 안 움직임");
+  printf("  2초 동안: (%d, %d)\n", s.sx, s.sy);
+  CHECK(s.sx > -15 && s.sx < 15 && s.sy > -15 && s.sy < 15, "1도/초 회전은 15픽셀 안쪽");
 
   printf("[화면이 위를 볼 때: Z축으로 돌리면 좌우, Y축으로 돌리면 위아래 (자동 축)]\n");
   settle(&m);
@@ -92,13 +95,13 @@ int main(void) {
   feed(&m, 100, BX, BY, BZ + 20000, AX, AY, AZ, &s);     // Z축 + 방향 20도/초로 1초
   feed(&m, 30, BX, BY, BZ, AX, AY, AZ, &s);              // 멈춤 (늦춰 둔 이동량 내보내기)
   printf("  Z +20도/초 1초: (%d, %d)\n", s.sx, s.sy);
-  CHECK(s.sx < -300 && s.sy > -30 && s.sy < 30, "왼쪽으로 300픽셀 넘게, 위아래는 거의 0 (시계가 조금 기울어진 만큼만)");
+  CHECK(s.sx < -300 && SMALL_VS(s.sy, s.sx), "왼쪽으로 300픽셀 넘게, 위아래는 10% 아래 (시계가 조금 기울어진 만큼만)");
   settle(&m);
   s = (Sum){0};
   feed(&m, 100, BX, BY + 20000, BZ, AX, AY, AZ, &s);
   feed(&m, 30, BX, BY, BZ, AX, AY, AZ, &s);
   printf("  Y +20도/초 1초: (%d, %d)\n", s.sx, s.sy);
-  CHECK(s.sy > 300 && s.sx > -30 && s.sx < 30, "아래로 300픽셀 넘게, 좌우는 거의 0");
+  CHECK(s.sy > 300 && SMALL_VS(s.sx, s.sy), "아래로 300픽셀 넘게, 좌우는 10% 아래");
 
   printf("[손을 멈추면 커서도 바로 멈춤 (가속도 방식과 다른 점)]\n");
   settle(&m);
@@ -117,7 +120,7 @@ int main(void) {
   feed(&m, 10, BX, BY, BZ + 100000, AX, AY, AZ, &fast);  // 100도/초로 0.1초 = 10도
   feed(&m, 30, BX, BY, BZ, AX, AY, AZ, &fast);
   printf("  10도를 천천히: %d픽셀, 빠르게: %d픽셀\n", -slow.sx, -fast.sx);
-  CHECK(-slow.sx > 100 && -fast.sx > -slow.sx * 2, "빠르게 돌리면 2배 넘게 멀리");
+  CHECK(-slow.sx > 100 && -fast.sx * 10 > -slow.sx * 15 && -fast.sx <= -slow.sx * 2, "빠르게 돌리면 1.5~2배 멀리 (권장대로 2배에서 멈춤)");
 
   printf("[축 잇기 방법 바꾸기]\n");
   m.axis = 2;   // 좌우 Z, 위아래 X (고정)
@@ -136,14 +139,14 @@ int main(void) {
   feed(&m, 100, BX, BY - 20000, BZ, 50, -1000, -100, &s);
   feed(&m, 30, BX, BY, BZ, 50, -1000, -100, &s);
   printf("  오른쪽으로 돌림: (%d, %d)\n", s.sx, s.sy);
-  CHECK(s.sx > 300 && s.sy > -30 && s.sy < 30, "커서 오른쪽, 위아래는 거의 0");
+  CHECK(s.sx > 300 && SMALL_VS(s.sy, s.sx), "커서 오른쪽, 위아래는 10% 아래");
   airmouse_reset(&m);
   feed(&m, 50, BX, BY, BZ, 50, -1000, -100, NULL);
   s = (Sum){0};
   feed(&m, 100, BX, BY, BZ - 20000, 50, -1000, -100, &s);
   feed(&m, 30, BX, BY, BZ, 50, -1000, -100, &s);
   printf("  아래로 숙임: (%d, %d)\n", s.sx, s.sy);
-  CHECK(s.sy > 300 && s.sx > -30 && s.sx < 30, "커서 아래, 좌우는 거의 0");
+  CHECK(s.sy > 300 && SMALL_VS(s.sx, s.sy), "커서 아래, 좌우는 10% 아래");
   printf("[손을 앞으로 내밀어 시계가 비스듬히 기운 자세 (태정님 자세)]\n");
   // 중력(아래) = (-200, -680, -700) mg: 손목이 45도쯤 기울고 팔이 조금 들림
   // 오른쪽으로 돌림 = 아래 방향 축 회전 20도/초, 아래로 숙임 = (팔뚝 X × 아래) 축 회전 20도/초
@@ -156,14 +159,14 @@ int main(void) {
     feed(&m, 100, BX + GX * 20, BY + GY * 20, BZ + GZ * 20, GX, GY, GZ, &s);
     feed(&m, 30, BX, BY, BZ, GX, GY, GZ, &s);
     printf("  오른쪽으로 돌림: (%d, %d)\n", s.sx, s.sy);
-    CHECK(s.sx > 300 && s.sy > -30 && s.sy < 30, "커서 오른쪽, 위아래는 거의 0");
+    CHECK(s.sx > 300 && SMALL_VS(s.sy, s.sx), "커서 오른쪽, 위아래는 10% 아래");
     airmouse_reset(&m);
     feed(&m, 50, BX, BY, BZ, GX, GY, GZ, NULL);
     s = (Sum){0};
     feed(&m, 100, BX, BY + 700 * 20000 / 976, BZ - 680 * 20000 / 976, GX, GY, GZ, &s);
     feed(&m, 30, BX, BY, BZ, GX, GY, GZ, &s);
     printf("  아래로 숙임: (%d, %d)\n", s.sx, s.sy);
-    CHECK(s.sy > 300 && s.sx > -30 && s.sx < 30, "커서 아래, 좌우는 거의 0");
+    CHECK(s.sy > 300 && SMALL_VS(s.sx, s.sy), "커서 아래, 좌우는 10% 아래");
   }
   printf("[화면이 위를 볼 때 같은 손짓 비교]\n");
   settle(&m);

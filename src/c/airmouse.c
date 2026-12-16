@@ -3,11 +3,12 @@
 
 // 속도 단계별 기본 배율: 1도 돌릴 때 커서 픽셀 수 (천천히 돌릴 때 기준)
 // 3단계(기본)에서 천천히 10도 돌리면 약 230픽셀, 빠르게 휙 돌리면 조금 더 멀리 감
-static const int32_t SPEED_PX_PER_DEG[AM_SPEED_LEVELS] = { 10, 15, 22, 32, 45 };
-// 가속 없음일 때 속도 단계별 픽셀/도 (가속이 없어 보통 빠르기에서 비슷하게 느껴지도록 조금 크게)
-static const int32_t FLAT_PX_PER_DEG[AM_SPEED_LEVELS] = { 14, 20, 28, 40, 56 };
+// 속도 단계별 픽셀/도 (GyroWiki 권장: 화면 폭을 팔 45°~22.5°로 가로지름. 화면 폭 1920픽셀로 가정)
+//   1단계 80° · 2단계 60° · 3단계(기본) 45° · 4단계 30° · 5단계 22.5° 에 화면 폭
+static const int32_t SPEED_PX_PER_DEG[AM_SPEED_LEVELS] = { 24, 32, 43, 64, 85 };
 // 빨리 돌릴수록 더 멀리: 이 각속도(도/초)마다 배율이 1배씩 늘어남
-#define AM_ACCEL_DPS 100
+// 가속(켰을 때): GyroWiki 권장대로 천천히는 1배, 초당 75° 이상이면 2배, 그 사이는 비례 (2배에서 멈춤)
+#define AM_ACCEL_DPS 75
 // 클릭 감도 단계별 흔들림 기준 (mg). 0단계 = 세게 굽혀야 클릭, 3단계 = 살짝만 굽혀도 클릭
 // (기록해 둔 평소 손짓 40개의 순간 흔들림이 583~1685 → 기본 1단계 1700 은 그보다 조금 위)
 static const int CLICK_THR[AM_CLICK_LEVELS] = { 2400, 1700, 1200, 800 };
@@ -155,11 +156,13 @@ void airmouse_accel(AirMouse *m, int16_t x, int16_t y, int16_t z) {
 }
 
 // ── 이동: 자이로 ───────────────────────────────────────
-// 손떨림 구간을 뺀 각속도: 아주 느린 회전은 0, 그보다 빠르면 구간만큼 빼고 씀
-static int32_t deadzone(int32_t r) {
-  if (r > AM_DEADZONE) return r - AM_DEADZONE;
-  if (r < -AM_DEADZONE) return r + AM_DEADZONE;
-  return 0;
+// 손떨림 줄이기 (GyroWiki의 tightening): 좌우·위아래 합친 빠르기가 초당 5° 아래면
+//   빠르기에 비례해 줄임 (2.5°/초 → 절반, 1°/초 → 5분의 1). 잘라 내지 않아서 느린 조정도 살아 있음
+static void tighten(int32_t *h, int32_t *v) {
+  uint32_t mag = isqrt64((uint64_t)((int64_t)*h * *h + (int64_t)*v * *v));
+  if (mag >= AM_TIGHTEN) return;
+  *h = (int32_t)((int64_t)*h * mag / AM_TIGHTEN);
+  *v = (int32_t)((int64_t)*v * mag / AM_TIGHTEN);
 }
 
 // 0.1초 회전량(1000분의 1도/초 × 샘플 수) → 커서 픽셀 ×16
@@ -170,7 +173,7 @@ static int32_t turn_to_px16(int32_t sum, int32_t px_per_deg, int accel) {
   int64_t a = mdeg < 0 ? -mdeg : mdeg;
   // 평균 각속도(도/초) = 각도(1000분의 1도) ÷ 100 (0.1초 동안이므로)
   int64_t dps = a / 100;
-  if (dps > 600) dps = 600;
+  if (dps > AM_ACCEL_DPS) dps = AM_ACCEL_DPS;
   // 픽셀×16 = 각도 × 배율 × (1 + 각속도/AM_ACCEL_DPS) × 16 ÷ 1000
   int64_t v = accel ? a * px_per_deg * 16 * (AM_ACCEL_DPS + dps) / AM_ACCEL_DPS / 1000
                     : a * px_per_deg * 16 / 1000;
@@ -312,8 +315,9 @@ int airmouse_gyro(AirMouse *m, int32_t gx, int32_t gy, int32_t gz, AirMouseOut *
   }
   int32_t rate_h, rate_v;
   airmouse_project(m, r, &rate_h, &rate_v);
-  m->tick_sum[0] += deadzone(rate_h);
-  m->tick_sum[1] += deadzone(rate_v);
+  tighten(&rate_h, &rate_v);
+  m->tick_sum[0] += rate_h;
+  m->tick_sum[1] += rate_v;
 
   if (m->n_gyro % AM_TICK != 0) return 0;
 
@@ -335,7 +339,7 @@ int airmouse_gyro(AirMouse *m, int32_t gx, int32_t gy, int32_t gz, AirMouseOut *
   //   (실제 방향이 반대면 폰 도우미의 '좌우 뒤집기'·'위아래 뒤집기'로 바꿈)
   if (m->straight) airmouse_straighten(m, &sum_h, &sum_v);   // 가로·세로 한쪽만 남김
   int si = (m->speed >= 0 && m->speed < AM_SPEED_LEVELS) ? m->speed : AM_SPEED_DEFAULT;
-  int32_t px = m->accel ? SPEED_PX_PER_DEG[si] : FLAT_PX_PER_DEG[si];
+  int32_t px = SPEED_PX_PER_DEG[si];
   m->frac_x += turn_to_px16(sum_h, px, m->accel);
   m->frac_y += turn_to_px16(sum_v, px, m->accel);
   int16_t cx = (int16_t)(m->frac_x / 16);    // 픽셀 (나머지는 다음 틱으로)
