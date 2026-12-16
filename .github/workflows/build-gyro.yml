@@ -1,0 +1,127 @@
+# 자이로 에어 마우스 빌드
+# 커스텀 펌웨어(notaejung-dev/PebbleOS 의 taejung/v4.48.3-gyro)에서 자이로 SDK를 만들고,
+# 그 SDK로 시계 앱(.pbw)을, 그리고 폰 도우미 APK를 만든다. 배포(Release)는 건드리지 않는다.
+name: Build gyro air mouse
+
+on:
+  push:
+    branches: [gyro-air-mouse]
+  workflow_dispatch:
+
+jobs:
+  # PC에서 에어 마우스 계산 시험 (자이로·가속도 가짜 값으로 움직임·클릭·멈춤 확인)
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Air mouse test
+        run: |
+          gcc -O2 -Wall -Wextra -I src/c tests/test_airmouse.c src/c/airmouse.c -o /tmp/test_airmouse
+          /tmp/test_airmouse
+      - name: Gesture test
+        run: |
+          gcc -O2 -Wall -I src/c tests/test_gesture.c src/c/gesture.c -o /tmp/test_gesture
+          /tmp/test_gesture tests/streams.txt
+
+  # 자이로 SDK를 만들고 그 SDK로 시계 앱 빌드
+  watch:
+    needs: [test]
+    runs-on: ubuntu-24.04
+    container:
+      image: ghcr.io/coredevices/pebbleos-docker:v18   # 펌웨어와 같은 빌드 환경
+    steps:
+      - name: 앱 소스 받기
+        uses: actions/checkout@v4
+        with:
+          path: app
+      - name: 커스텀 PebbleOS 소스 받기
+        uses: actions/checkout@v4
+        with:
+          repository: notaejung-dev/PebbleOS
+          ref: taejung/v4.48.3-gyro
+          path: pebbleos
+          fetch-depth: 0
+      - name: 태그와 서브모듈 받기
+        working-directory: pebbleos
+        run: |
+          git config --system --add safe.directory '*'
+          git fetch --tags --force https://github.com/coredevices/pebbleos || true
+          git submodule update --init --depth 1 --jobs 8
+      - name: 파이썬 의존성 설치
+        working-directory: pebbleos
+        run: |
+          pip install -U pip
+          pip install -r requirements.txt
+      - name: ARM 컴파일러를 PATH에 올리기 (SDK 헤더 생성에 필요)
+        run: |
+          gcc_path="$(ls /opt/pebbleos-sdk/*/bin/*-gcc 2>/dev/null | head -1)"
+          test -n "$gcc_path"
+          echo "$(dirname "$gcc_path")" >> "$GITHUB_PATH"
+          echo "CROSS_COMPILE=${gcc_path%gcc}" >> "$GITHUB_ENV"
+      - name: 자이로 SDK 만들기 (Pebble Time 2 = emery)
+        working-directory: pebbleos
+        run: |
+          pbl sdk "$(git describe --tags)-gyro" --board qemu_emery --tarball
+          grep -q "gyro_data_service_subscribe" build-sdk/sdk-core/pebble/*/include/pebble.h
+      - name: 앱용 ARM 컴파일러와 Ninja 설치
+        run: |
+          apt-get update -qq
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq gcc-arm-none-eabi libnewlib-arm-none-eabi ninja-build
+      - name: 시계 앱 빌드 (자이로 에어 마우스 켬)
+        run: |
+          export PEBBLE_SDK="${GITHUB_WORKSPACE}/pebbleos/build-sdk/sdk-core/pebble"
+          cmake -S app -B build-app -G Ninja
+          cmake --build build-app
+          mkdir out
+          find build-app -maxdepth 1 -name "*.pbw" -exec cp {} out/pebble-hand-pt-gyro.pbw \;
+          ls -la out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pbw-gyro
+          path: out/pebble-hand-pt-gyro.pbw
+
+  # 공식 SDK로도 여전히 빌드되는지 확인 (이때는 에어 마우스 메뉴가 숨겨짐)
+  stock:
+    needs: [test]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: astral-sh/setup-uv@v6
+      - name: Install Pebble SDK
+        run: |
+          pip install pebble-tool
+          yes | pebble sdk install latest
+      - name: Build
+        run: pebble build
+
+  # 폰 도우미 APK (블루투스 마우스 기능 포함)
+  helper:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "9.9.2"
+      # 기존 빌드와 같은 서명 열쇠 (Secrets 가 없으면 기본 시험용 열쇠)
+      - name: Signing key
+        env:
+          SIGNING_KEYSTORE_B64: ${{ secrets.SIGNING_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$SIGNING_KEYSTORE_B64" ]; then
+            echo "$SIGNING_KEYSTORE_B64" | base64 -d > helper/signing.keystore
+          fi
+      - name: Test and build
+        env:
+          SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
+        run: gradle --no-daemon :helper:testDebugUnitTest :helper:assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: apk-gyro
+          path: helper/build/outputs/apk/debug/helper-debug.apk

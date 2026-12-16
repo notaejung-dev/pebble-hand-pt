@@ -1,4 +1,4 @@
-// test_airmouse.c — 에어 마우스 계산을 PC에서 시험 (가짜 가속도 값으로)
+// test_airmouse.c — 자이로 에어 마우스 계산을 PC에서 시험 (가짜 자이로·가속도 값으로)
 // 빌드: gcc -O2 -Wall -I src/c tests/test_airmouse.c src/c/airmouse.c -o /tmp/test_airmouse
 #include <stdio.h>
 #include "airmouse.h"
@@ -6,90 +6,130 @@
 static int fails = 0;
 #define CHECK(cond, msg) do { if (cond) printf("  통과: %s\n", msg); else { printf("  실패: %s\n", msg); fails++; } } while (0)
 
-// n 샘플 동안 같은 값을 넣고 이동량·클릭 합계를 돌려줌
-static void feed(AirMouse *m, int n, int x, int y, int z, int *sx, int *sy, int *clicks, int *rclicks) {
+// 시계를 가만히 둔 가속도 (화면이 위)
+#define AX 50
+#define AY -100
+#define AZ -1000
+// 자이로 영점 치우침 (센서마다 조금씩 있음, 1000분의 1도/초)
+#define BX 300
+#define BY -200
+#define BZ 150
+
+typedef struct { int sx, sy, clicks, rclicks; } Sum;
+
+// n 샘플(0.01초씩) 동안 같은 자이로·가속도 값을 넣고 이동량·클릭 합계를 쌓음
+static void feed(AirMouse *m, int n, int gx, int gy, int gz, int ax, int ay, int az, Sum *s) {
   AirMouseOut o;
   for (int i = 0; i < n; i++) {
-    if (airmouse_sample(m, x, y, z, &o)) {
-      if (sx) *sx += o.dx;
-      if (sy) *sy += o.dy;
-      if (clicks && o.click == 1) (*clicks)++;
-      if (rclicks && o.click == 2) (*rclicks)++;
+    airmouse_accel(m, ax, ay, az);
+    if (airmouse_gyro(m, gx, gy, gz, &o) && s) {
+      s->sx += o.dx;
+      s->sy += o.dy;
+      if (o.click == 1) s->clicks++;
+      if (o.click == 2) s->rclicks++;
     }
   }
 }
 
+// 가만히 0.5초 (영점 잡기)
+static void settle(AirMouse *m) {
+  airmouse_reset(m);
+  feed(m, 50, BX, BY, BZ, AX, AY, AZ, NULL);
+}
+
 int main(void) {
-  AirMouse m = { .speed = AM_SPEED_DEFAULT, .click_level = AM_CLICK_DEFAULT };
-  int sx, sy, c, rc;
+  AirMouse m = { .speed = AM_SPEED_DEFAULT, .click_level = AM_CLICK_DEFAULT, .axis = AM_AXIS_DEFAULT };
+  Sum s;
 
-  printf("[가만히 있으면 안 움직임]\n");
+  printf("[가만히 있으면 안 움직임 (자이로 영점 치우침이 있어도)]\n");
   airmouse_reset(&m);
-  sx = sy = c = 0;
-  feed(&m, 300, 50, -100, -1000, &sx, &sy, &c, NULL);
-  CHECK(m.has_neutral, "0.3초 뒤 기준 자세를 잡음");
-  CHECK(sx == 0 && sy == 0 && c == 0, "이동 0, 클릭 0");
+  s = (Sum){0};
+  feed(&m, 300, BX, BY, BZ, AX, AY, AZ, &s);
+  CHECK(m.has_neutral, "0.3초 뒤 영점을 잡음");
+  CHECK(s.sx == 0 && s.sy == 0 && s.clicks == 0, "3초 동안 이동 0, 클릭 0");
 
-  printf("[작게 기울이면 멈춤 구간]\n");
-  sx = sy = 0;
-  feed(&m, 200, 50 + 40, -100 + 40, -1000, &sx, &sy, NULL, NULL);
-  CHECK(sx == 0 && sy == 0, "40mg 기울기는 안 움직임");
+  printf("[손떨림 정도(1도/초)는 무시]\n");
+  settle(&m);
+  s = (Sum){0};
+  feed(&m, 200, BX + 1000, BY - 1000, BZ + 1000, AX, AY, AZ, &s);
+  CHECK(s.sx == 0 && s.sy == 0, "1도/초 회전은 안 움직임");
 
-  printf("[팔뚝을 들면 위로, 비틀면 오른쪽으로]\n");
-  airmouse_reset(&m); feed(&m, 50, 50, -100, -1000, NULL, NULL, NULL, NULL);
-  sx = sy = 0;
-  feed(&m, 100, 50 - 230, -100, -1000, &sx, &sy, NULL, NULL);    // x 감소 = 팔뚝 듦
-  printf("  1초 이동: (%d, %d)\n", sx, sy);
-  CHECK(sy < -300 && sx == 0, "위로 300픽셀 넘게, 좌우는 0");
-  airmouse_reset(&m); feed(&m, 50, 50, -100, -1000, NULL, NULL, NULL, NULL);
-  sx = sy = 0;
-  feed(&m, 100, 50, -100 - 230, -1000, &sx, &sy, NULL, NULL);    // y 감소 = 12시 쪽이 위로
-  CHECK(sx > 300 && sy == 0, "오른쪽으로 300픽셀 넘게, 위아래는 0");
+  printf("[Z축으로 돌리면 좌우, Y축으로 돌리면 위아래 (기본 축)]\n");
+  settle(&m);
+  s = (Sum){0};
+  feed(&m, 100, BX, BY, BZ + 20000, AX, AY, AZ, &s);     // Z축 + 방향 20도/초로 1초
+  feed(&m, 30, BX, BY, BZ, AX, AY, AZ, &s);              // 멈춤 (늦춰 둔 이동량 내보내기)
+  printf("  Z +20도/초 1초: (%d, %d)\n", s.sx, s.sy);
+  CHECK(s.sx < -300 && s.sy == 0, "왼쪽으로 300픽셀 넘게, 위아래는 0");
+  settle(&m);
+  s = (Sum){0};
+  feed(&m, 100, BX, BY + 20000, BZ, AX, AY, AZ, &s);
+  feed(&m, 30, BX, BY, BZ, AX, AY, AZ, &s);
+  printf("  Y +20도/초 1초: (%d, %d)\n", s.sx, s.sy);
+  CHECK(s.sy > 300 && s.sx == 0, "아래로 300픽셀 넘게, 좌우는 0");
 
-  printf("[작게 기울이면 느리게, 크게 기울이면 빠르게]\n");
-  int small = 0, big = 0;
-  airmouse_reset(&m); feed(&m, 50, 50, -100, -1000, NULL, NULL, NULL, NULL);
-  feed(&m, 100, 50, -100 - 100, -1000, &small, NULL, NULL, NULL);
-  airmouse_reset(&m); feed(&m, 50, 50, -100, -1000, NULL, NULL, NULL, NULL);
-  feed(&m, 100, 50, -100 - 400, -1000, &big, NULL, NULL, NULL);
-  printf("  100mg: %d픽셀/초, 400mg: %d픽셀/초\n", small, big);
-  CHECK(small > 0 && big > small * 8, "4배 기울이면 8배 넘게 빠름");
+  printf("[손을 멈추면 커서도 바로 멈춤 (가속도 방식과 다른 점)]\n");
+  settle(&m);
+  s = (Sum){0};
+  feed(&m, 50, BX, BY, BZ + 20000, AX, AY, AZ, NULL);
+  feed(&m, 30, BX, BY, BZ, AX, AY, AZ, NULL);            // 늦춰 둔 것까지 다 나감
+  feed(&m, 200, BX, BY, BZ, AX, AY, AZ, &s);
+  CHECK(s.sx == 0 && s.sy == 0, "멈춘 뒤 2초 동안 이동 0");
+
+  printf("[같은 각도라도 빨리 돌리면 더 멀리]\n");
+  Sum slow = {0}, fast = {0};
+  settle(&m);
+  feed(&m, 100, BX, BY, BZ + 10000, AX, AY, AZ, &slow);  // 10도/초로 1초 = 10도
+  feed(&m, 30, BX, BY, BZ, AX, AY, AZ, &slow);
+  settle(&m);
+  feed(&m, 10, BX, BY, BZ + 100000, AX, AY, AZ, &fast);  // 100도/초로 0.1초 = 10도
+  feed(&m, 30, BX, BY, BZ, AX, AY, AZ, &fast);
+  printf("  10도를 천천히: %d픽셀, 빠르게: %d픽셀\n", -slow.sx, -fast.sx);
+  CHECK(-slow.sx > 100 && -fast.sx > -slow.sx * 2, "빠르게 돌리면 2배 넘게 멀리");
+
+  printf("[축 잇기 방법 바꾸기]\n");
+  m.axis = 1;   // 좌우 Z, 위아래 X
+  settle(&m);
+  s = (Sum){0};
+  feed(&m, 100, BX + 20000, BY + 20000, BZ, AX, AY, AZ, &s);
+  feed(&m, 30, BX, BY, BZ, AX, AY, AZ, &s);
+  CHECK(s.sy > 300 && s.sx == 0, "1번 방법: X축 회전이 위아래, Y축 회전은 무시");
+  m.axis = AM_AXIS_DEFAULT;
 
   printf("[손목 굽히기(짧은 흔들림) = 왼쪽 클릭, 그 순간 움직임은 버림]\n");
-  airmouse_reset(&m); feed(&m, 50, 50, -100, -1000, NULL, NULL, NULL, NULL);
-  sx = sy = c = 0;
-  feed(&m, 7, 50, -100 - 300, -1000, &sx, &sy, &c, NULL);        // 기울이며 움직이다가
-  feed(&m, 2, 50 + 900, -100 + 1200, -1000 + 900, &sx, &sy, &c, NULL);   // 0.02초 날카로운 흔들림 (약 2500mg)
-  feed(&m, 100, 50, -100, -1000, &sx, &sy, &c, NULL);             // 원래 자세로
-  printf("  클릭 %d번, 이동 (%d, %d)\n", c, sx, sy);
-  CHECK(c == 1, "클릭 한 번");
-  CHECK(sx < 10 && sx > -10 && sy == 0, "클릭 순간 움직임이 커서에 거의 안 남음");
+  settle(&m);
+  s = (Sum){0};
+  feed(&m, 7, BX, BY, BZ, AX, AY, AZ, &s);
+  feed(&m, 3, BX + 150000, BY - 80000, BZ + 60000, AX + 900, AY + 1200, AZ + 900, &s);  // 0.03초 휙 + 흔들림
+  feed(&m, 100, BX, BY, BZ, AX, AY, AZ, &s);
+  printf("  클릭 %d번, 이동 (%d, %d)\n", s.clicks, s.sx, s.sy);
+  CHECK(s.clicks == 1, "클릭 한 번");
+  CHECK(s.sx == 0 && s.sy == 0, "클릭 순간 움직임이 커서에 안 남음");
 
-  printf("[천천히 기울이는 조종은 클릭이 아님]\n");
-  airmouse_reset(&m); feed(&m, 50, 50, -100, -1000, NULL, NULL, NULL, NULL);
-  c = 0;
-  for (int i = 0; i <= 50; i++) feed(&m, 2, 50, -100 - i * 8, -1000, NULL, NULL, &c, NULL);   // 1초에 400mg
-  feed(&m, 100, 50, -100 - 400, -1000, NULL, NULL, &c, NULL);
-  CHECK(c == 0, "클릭 0");
+  printf("[천천히 돌리는 조종은 클릭이 아님]\n");
+  settle(&m);
+  s = (Sum){0};
+  for (int i = 0; i <= 50; i++) feed(&m, 2, BX, BY, BZ + 30000, AX, AY - i * 8, AZ, &s);
+  CHECK(s.clicks == 0, "클릭 0");
 
   printf("[오른쪽 클릭 버튼: 누르는 순간 흔들림 버림]\n");
-  airmouse_reset(&m); feed(&m, 50, 50, -100, -1000, NULL, NULL, NULL, NULL);
-  sx = sy = rc = 0;
-  feed(&m, 5, 50, -100 - 300, -1000, &sx, &sy, NULL, &rc);
+  settle(&m);
+  s = (Sum){0};
+  feed(&m, 5, BX, BY, BZ + 30000, AX, AY, AZ, &s);
   airmouse_right_click(&m);
-  feed(&m, 100, 50, -100, -1000, &sx, &sy, NULL, &rc);
-  CHECK(rc == 1, "오른쪽 클릭 한 번");
-  CHECK(sx == 0, "버튼 누르는 순간 움직임이 커서에 안 남음");
+  feed(&m, 100, BX, BY, BZ, AX, AY, AZ, &s);
+  CHECK(s.rclicks == 1, "오른쪽 클릭 한 번");
+  CHECK(s.sx == 0, "버튼 누르는 순간 움직임이 커서에 안 남음");
 
-  printf("[멈춤 → 다른 자세에서 다시 시작하면 그 자세가 새 기준]\n");
-  airmouse_reset(&m); feed(&m, 50, 50, -100, -1000, NULL, NULL, NULL, NULL);
+  printf("[멈춤 중에는 돌려도 안 움직이고, 다시 시작하면 그때부터 움직임]\n");
+  settle(&m);
   airmouse_toggle_pause(&m);
-  sx = sy = 0;
-  feed(&m, 100, 50 - 500, -100 + 300, -900, &sx, &sy, NULL, NULL);
-  CHECK(sx == 0 && sy == 0, "멈춤 중엔 안 움직임");
+  s = (Sum){0};
+  feed(&m, 100, BX, BY, BZ + 30000, AX, AY, AZ, &s);
+  CHECK(s.sx == 0 && s.sy == 0, "멈춤 중엔 안 움직임");
   airmouse_toggle_pause(&m);
-  feed(&m, 100, 50 - 500, -100 + 300, -900, &sx, &sy, NULL, NULL);
-  CHECK(sx == 0 && sy == 0, "새 기준 자세에서는 안 움직임");
+  feed(&m, 100, BX, BY, BZ + 30000, AX, AY, AZ, &s);
+  CHECK(s.sx < -100, "다시 시작하면 움직임");
 
   printf("결과: %s (실패 %d)\n", fails ? "실패" : "통과", fails);
   return fails ? 2 : 0;
