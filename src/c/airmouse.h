@@ -13,6 +13,7 @@
 #define AM_SETTLE_MAX    200    // 켜고 2초 안에 가만히 있는 구간이 없으면 그때까지 평균으로 영점을 잡음
 #define AM_DEADZONE      1500   // 이보다 느린 회전(1000분의 1도/초, 곧 1.5도/초)은 손떨림으로 보고 무시
 #define AM_DELAY_TICKS   1      // 이동량을 0.1초 늦게 내보냄 (그사이 클릭이 잡히면 손목 굽힌 움직임은 버림)
+#define AM_REWIND_TICKS  3      // 클릭이 잡히면 직전 0.3초 동안 내보낸 이동을 되돌려, 손목을 튕기기 전 자리에서 클릭
 #define AM_FREEZE_TICKS  3      // 클릭 뒤 0.3초 동안 커서를 멈춤 (손목이 돌아오는 움직임 무시)
 #define AM_CLICK_GAP     30     // 클릭 뒤 0.3초(가속도 30샘플) 동안은 다음 클릭을 받지 않음
 #define AM_SPEED_LEVELS  5
@@ -55,7 +56,8 @@ typedef struct {
   int axis;             // 축 잇기 방법 0~5
   int freeze;           // 남은 멈춤 틱 수
   int pending_click;    // 생긴 클릭 (1 왼쪽, 2 오른쪽), 다음 틱에 내보냄
-  int16_t pend_dx[AM_DELAY_TICKS], pend_dy[AM_DELAY_TICKS];  // 늦게 내보낼 이동량 (클릭이면 버림)
+  int16_t pend_dx[AM_DELAY_TICKS], pend_dy[AM_DELAY_TICKS];
+  int16_t hist_dx[AM_REWIND_TICKS], hist_dy[AM_REWIND_TICKS];  // 최근에 내보낸 이동량 (클릭 때 되돌리기용)  // 늦게 내보낼 이동량 (클릭이면 버림)
   int32_t frac_x, frac_y;      // 픽셀 아래 나머지 (×16, 아주 느린 이동도 쌓이게)
 } AirMouse;
 

@@ -49,6 +49,18 @@ static void drop_motion(AirMouse *m) {
   m->frac_x = m->frac_y = 0;
 }
 
+// 최근에 내보낸 이동 기록을 지움 (멈춤·영점·클릭 뒤에는 되돌릴 것이 없음)
+static void clear_hist(AirMouse *m) {
+  for (int i = 0; i < AM_REWIND_TICKS; i++) { m->hist_dx[i] = 0; m->hist_dy[i] = 0; }
+}
+
+// 내보낸 이동량을 기록 (오래된 것부터 밀려남)
+static void push_hist(AirMouse *m, int16_t dx, int16_t dy) {
+  for (int i = 0; i + 1 < AM_REWIND_TICKS; i++) { m->hist_dx[i] = m->hist_dx[i + 1]; m->hist_dy[i] = m->hist_dy[i + 1]; }
+  m->hist_dx[AM_REWIND_TICKS - 1] = dx;
+  m->hist_dy[AM_REWIND_TICKS - 1] = dy;
+}
+
 void airmouse_reset(AirMouse *m) {
   int speed = m->speed, cl = m->click_level, axis = m->axis;
   for (int k = 0; k < 3; k++) {
@@ -71,6 +83,7 @@ void airmouse_reset(AirMouse *m) {
   m->freeze = 0;
   m->pending_click = 0;
   drop_motion(m);
+  clear_hist(m);
 }
 
 void airmouse_rezero(AirMouse *m) {
@@ -80,11 +93,13 @@ void airmouse_rezero(AirMouse *m) {
   m->has_neutral = 0;          // 새 영점을 잡을 때까지 커서는 안 움직임
   m->pending_click = 0;
   drop_motion(m);
+  clear_hist(m);
 }
 
 void airmouse_toggle_pause(AirMouse *m) {
   m->paused = !m->paused;
   drop_motion(m);              // 멈출 때도, 다시 시작할 때도 남은 움직임은 버림
+  clear_hist(m);
 }
 
 void airmouse_right_click(AirMouse *m) {
@@ -262,7 +277,16 @@ int airmouse_gyro(AirMouse *m, int32_t gx, int32_t gy, int32_t gz, AirMouseOut *
   m->frac_y -= (int32_t)cy * 16;
 
   if (m->pending_click) {
-    // 클릭: 늦춰 둔 움직임과 이번 움직임을 버리고 잠깐 멈춤 → 커서가 제자리에서 클릭
+    // 클릭: 늦춰 둔 움직임과 이번 움직임을 버리고, 직전 0.3초 동안 이미 내보낸 움직임은 되돌림
+    //       → 손목을 튕기기 시작하기 전 자리로 커서가 돌아가서 클릭 (도우미는 이동 뒤에 클릭함)
+    //       오른쪽 클릭(버튼)은 손목을 안 튕기므로 되돌리지 않음
+    if (m->pending_click == 1) {
+      int32_t bx = 0, by = 0;
+      for (int i = 0; i < AM_REWIND_TICKS; i++) { bx -= m->hist_dx[i]; by -= m->hist_dy[i]; }
+      out->dx = (int16_t)bx;
+      out->dy = (int16_t)by;
+    }
+    clear_hist(m);
     out->click = (uint8_t)m->pending_click;
     m->pending_click = 0;
     drop_motion(m);
@@ -272,6 +296,7 @@ int airmouse_gyro(AirMouse *m, int32_t gx, int32_t gy, int32_t gz, AirMouseOut *
   if (m->freeze > 0) {
     m->freeze--;
     drop_motion(m);
+    push_hist(m, 0, 0);
     return 1;
   }
   // 가장 오래 늦춘 이동량을 내보내고, 이번 이동량을 줄 끝에 넣음
@@ -283,5 +308,6 @@ int airmouse_gyro(AirMouse *m, int32_t gx, int32_t gy, int32_t gz, AirMouseOut *
   }
   m->pend_dx[AM_DELAY_TICKS - 1] = cx;
   m->pend_dy[AM_DELAY_TICKS - 1] = cy;
+  push_hist(m, out->dx, out->dy);
   return 1;
 }

@@ -188,6 +188,19 @@ int main(void) {
   CHECK(s.clicks == 1, "클릭 한 번");
   CHECK(s.sx == 0 && s.sy == 0, "클릭 순간 움직임이 커서에 안 남음");
 
+  printf("[커서를 옮겨 놓고 손목을 튕기면, 튕기기 전 자리에서 클릭 (좌표 흔들림 되돌림)]\n");
+  settle(&m);
+  s = (Sum){0};
+  feed(&m, 50, BX, BY, BZ - 20000, AX, AY, AZ, &s);     // 오른쪽으로 0.5초 옮김
+  feed(&m, 40, BX, BY, BZ, AX, AY, AZ, &s);             // 멈춤 0.4초
+  int px = s.sx, py = s.sy;
+  feed(&m, 8, BX + 30000, BY + 40000, BZ - 30000, AX, AY, AZ, &s);   // 튕기기 직전 0.08초: 손이 먼저 움직임
+  feed(&m, 3, BX + 150000, BY - 80000, BZ + 60000, AX + 900, AY + 1200, AZ + 900, &s);  // 튕김
+  feed(&m, 100, BX, BY, BZ, AX, AY, AZ, &s);
+  printf("  튕기기 전 (%d, %d) → 클릭 뒤 (%d, %d), 클릭 %d번\n", px, py, s.sx, s.sy, s.clicks);
+  CHECK(s.clicks == 1, "클릭 한 번");
+  CHECK(s.sx == px && s.sy == py, "클릭 자리 = 튕기기 전 자리");
+
   printf("[천천히 돌리는 조종은 클릭이 아님]\n");
   settle(&m);
   s = (Sum){0};
