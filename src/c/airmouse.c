@@ -4,6 +4,8 @@
 // 속도 단계별 기본 배율: 1도 돌릴 때 커서 픽셀 수 (천천히 돌릴 때 기준)
 // 3단계(기본)에서 천천히 10도 돌리면 약 230픽셀, 빠르게 휙 돌리면 조금 더 멀리 감
 static const int32_t SPEED_PX_PER_DEG[AM_SPEED_LEVELS] = { 10, 15, 22, 32, 45 };
+// 가속 없음일 때 속도 단계별 픽셀/도 (가속이 없어 보통 빠르기에서 비슷하게 느껴지도록 조금 크게)
+static const int32_t FLAT_PX_PER_DEG[AM_SPEED_LEVELS] = { 14, 20, 28, 40, 56 };
 // 빨리 돌릴수록 더 멀리: 이 각속도(도/초)마다 배율이 1배씩 늘어남
 #define AM_ACCEL_DPS 100
 // 클릭 감도 단계별 흔들림 기준 (mg). 0단계 = 세게 굽혀야 클릭, 3단계 = 살짝만 굽혀도 클릭
@@ -43,10 +45,21 @@ const char *airmouse_axis_name(int axis) { return AXIS_NAMES[clamp_axis(axis)]; 
 int airmouse_axis_h(int axis) { return AXES[clamp_axis(axis)][0]; }
 int airmouse_axis_v(int axis) { return AXES[clamp_axis(axis)][1]; }
 
+// 가로·세로 방향 잠금을 풀고 모아 둔 회전량을 버림
+static void clear_lock(AirMouse *m) {
+  m->lock = 0;
+  m->lock_idle = 0;
+  m->lock_sw = 0;
+  m->und_n = 0;
+  m->und_h = m->und_v = 0;
+  m->sw_acc = 0;
+}
+
 // 늦춰 둔 이동량과 픽셀 나머지를 모두 버림
 static void drop_motion(AirMouse *m) {
   for (int i = 0; i < AM_DELAY_TICKS; i++) { m->pend_dx[i] = 0; m->pend_dy[i] = 0; }
   m->frac_x = m->frac_y = 0;
+  clear_lock(m);
 }
 
 // 최근에 내보낸 이동 기록을 지움 (멈춤·영점·클릭 뒤에는 되돌릴 것이 없음)
@@ -62,7 +75,7 @@ static void push_hist(AirMouse *m, int16_t dx, int16_t dy) {
 }
 
 void airmouse_reset(AirMouse *m) {
-  int speed = m->speed, cl = m->click_level, axis = m->axis;
+  int speed = m->speed, cl = m->click_level, axis = m->axis, accel = m->accel, straight = m->straight;
   for (int k = 0; k < 3; k++) {
     m->lp[k] = 0; m->grav[k] = 0; m->bias[k] = 0; m->settle_sum[k] = 0;
     m->rate_sum[k] = 0; m->last_rate[k] = 0;
@@ -80,6 +93,8 @@ void airmouse_reset(AirMouse *m) {
   m->speed = speed;
   m->click_level = cl;
   m->axis = clamp_axis(axis);
+  m->accel = accel;
+  m->straight = straight;
   m->freeze = 0;
   m->pending_click = 0;
   drop_motion(m);
@@ -148,7 +163,8 @@ static int32_t deadzone(int32_t r) {
 }
 
 // 0.1초 회전량(1000분의 1도/초 × 샘플 수) → 커서 픽셀 ×16
-static int32_t turn_to_px16(int32_t sum, int32_t px_per_deg) {
+//   accel 이 0이면 돌린 각도에 정비례 (빠르기와 상관없이 1도 = 같은 픽셀)
+static int32_t turn_to_px16(int32_t sum, int32_t px_per_deg, int accel) {
   // 회전 각도(1000분의 1도) = 합 ÷ 100 (샘플 간격 0.01초)
   int64_t mdeg = sum / 100;
   int64_t a = mdeg < 0 ? -mdeg : mdeg;
@@ -156,7 +172,8 @@ static int32_t turn_to_px16(int32_t sum, int32_t px_per_deg) {
   int64_t dps = a / 100;
   if (dps > 600) dps = 600;
   // 픽셀×16 = 각도 × 배율 × (1 + 각속도/AM_ACCEL_DPS) × 16 ÷ 1000
-  int64_t v = a * px_per_deg * 16 * (AM_ACCEL_DPS + dps) / AM_ACCEL_DPS / 1000;
+  int64_t v = accel ? a * px_per_deg * 16 * (AM_ACCEL_DPS + dps) / AM_ACCEL_DPS / 1000
+                    : a * px_per_deg * 16 / 1000;
   if (v > 2000 * 16) v = 2000 * 16;
   return (int32_t)(mdeg < 0 ? -v : v);
 }
@@ -187,6 +204,54 @@ void airmouse_project(AirMouse *m, const int32_t r[3], int32_t *rate_h, int32_t 
     m->pitch_dir[1] = (int32_t)(gy * 1000 / (int64_t)clen);
   }
   *rate_v = (int32_t)(((int64_t)r[1] * m->pitch_dir[0] + (int64_t)r[2] * m->pitch_dir[1]) / 1000);
+}
+
+static int32_t iabs32(int32_t v) { return v < 0 ? -v : v; }
+
+// 가로·세로로만 움직이기
+//   - 움직이기 시작할 때: 0.1초에 0.5도 넘게 돌았고 한쪽이 1.5배 넘게 크면 바로 그쪽으로 정함.
+//     애매하면 0.2초까지 모아 보고 큰 쪽으로 정함. 정하기 전에 모은 움직임은 정한 쪽으로 한꺼번에 내보냄
+//   - 움직이는 동안: 정한 방향을 유지. 다른 쪽이 2.5배 넘게 0.2초 이어지면 그쪽으로 바꾸고 그동안의 움직임도 살림
+//   - 0.2초 동안 안 움직이면(손떨림 구간 안) 잠금을 풀고 다음 움직임에서 다시 판단
+void airmouse_straighten(AirMouse *m, int32_t *sum_h, int32_t *sum_v) {
+  int32_t h = *sum_h, v = *sum_v;
+  *sum_h = *sum_v = 0;
+  if (h == 0 && v == 0) {
+    if (++m->lock_idle >= AM_LOCK_IDLE) clear_lock(m);
+    return;
+  }
+  m->lock_idle = 0;
+  if (m->lock == 0) {
+    m->und_h += h;
+    m->und_v += v;
+    m->und_n++;
+    int32_t ah = iabs32(m->und_h), av = iabs32(m->und_v);
+    int32_t big = ah > av ? ah : av, small = ah > av ? av : ah;
+    int clear_win = big >= AM_LOCK_MIN && (int64_t)big * 10 >= (int64_t)small * AM_LOCK_RATIO;
+    if (clear_win || m->und_n >= AM_LOCK_TICKS) {
+      m->lock = ah >= av ? 1 : 2;
+      if (m->lock == 1) *sum_h = m->und_h; else *sum_v = m->und_v;
+      m->und_h = m->und_v = 0;
+      m->und_n = 0;
+    }
+    return;
+  }
+  int32_t keep = m->lock == 1 ? h : v, other = m->lock == 1 ? v : h;
+  if (iabs32(other) >= AM_LOCK_MIN && (int64_t)iabs32(other) * 10 >= (int64_t)iabs32(keep) * AM_SWITCH_RATIO) {
+    m->lock_sw++;
+    m->sw_acc += other;
+  } else {
+    m->lock_sw = 0;
+    m->sw_acc = 0;
+  }
+  if (m->lock_sw >= AM_SWITCH_TICKS) {   // 방향 바꿈: 기다리는 동안 모은 다른 쪽 움직임을 내보냄
+    m->lock = m->lock == 1 ? 2 : 1;
+    if (m->lock == 1) *sum_h = m->sw_acc; else *sum_v = m->sw_acc;
+    m->lock_sw = 0;
+    m->sw_acc = 0;
+    return;
+  }
+  if (m->lock == 1) *sum_h = h; else *sum_v = v;
 }
 
 int airmouse_gyro(AirMouse *m, int32_t gx, int32_t gy, int32_t gz, AirMouseOut *out) {
@@ -268,9 +333,11 @@ int airmouse_gyro(AirMouse *m, int32_t gx, int32_t gy, int32_t gz, AirMouseOut *
 
   // 회전량 → 커서 이동 (+ 좌우 = 오른쪽, + 위아래 = 아래)
   //   (실제 방향이 반대면 폰 도우미의 '좌우 뒤집기'·'위아래 뒤집기'로 바꿈)
-  int32_t px = SPEED_PX_PER_DEG[(m->speed >= 0 && m->speed < AM_SPEED_LEVELS) ? m->speed : AM_SPEED_DEFAULT];
-  m->frac_x += turn_to_px16(sum_h, px);
-  m->frac_y += turn_to_px16(sum_v, px);
+  if (m->straight) airmouse_straighten(m, &sum_h, &sum_v);   // 가로·세로 한쪽만 남김
+  int si = (m->speed >= 0 && m->speed < AM_SPEED_LEVELS) ? m->speed : AM_SPEED_DEFAULT;
+  int32_t px = m->accel ? SPEED_PX_PER_DEG[si] : FLAT_PX_PER_DEG[si];
+  m->frac_x += turn_to_px16(sum_h, px, m->accel);
+  m->frac_y += turn_to_px16(sum_v, px, m->accel);
   int16_t cx = (int16_t)(m->frac_x / 16);    // 픽셀 (나머지는 다음 틱으로)
   int16_t cy = (int16_t)(m->frac_y / 16);
   m->frac_x -= (int32_t)cx * 16;
@@ -280,9 +347,15 @@ int airmouse_gyro(AirMouse *m, int32_t gx, int32_t gy, int32_t gz, AirMouseOut *
     // 클릭: 늦춰 둔 움직임과 이번 움직임을 버리고, 직전 0.3초 동안 이미 내보낸 움직임은 되돌림
     //       → 손목을 튕기기 시작하기 전 자리로 커서가 돌아가서 클릭 (도우미는 이동 뒤에 클릭함)
     //       오른쪽 클릭(버튼)은 손목을 안 튕기므로 되돌리지 않음
+    //       다만 손을 멈춘 뒤(안 움직인 0.1초가 있으면) 그 앞의 움직임은 되돌리지 않음
+    //       → 커서를 옮기고 멈춘 직후에 튕겨도 마지막으로 옮긴 거리가 없어지지 않음
     if (m->pending_click == 1) {
       int32_t bx = 0, by = 0;
-      for (int i = 0; i < AM_REWIND_TICKS; i++) { bx -= m->hist_dx[i]; by -= m->hist_dy[i]; }
+      for (int i = AM_REWIND_TICKS - 1; i >= 0; i--) {
+        if (m->hist_dx[i] == 0 && m->hist_dy[i] == 0) break;
+        bx -= m->hist_dx[i];
+        by -= m->hist_dy[i];
+      }
       out->dx = (int16_t)bx;
       out->dy = (int16_t)by;
     }

@@ -38,7 +38,8 @@ static void settle(AirMouse *m) {
 }
 
 int main(void) {
-  AirMouse m = { .speed = AM_SPEED_DEFAULT, .click_level = AM_CLICK_DEFAULT, .axis = AM_AXIS_DEFAULT };
+  // 아래 시험들은 가속 켬·대각선 허용(예전 방식) 기준. 가속 없음·가로세로만은 맨 끝에서 따로 시험
+  AirMouse m = { .speed = AM_SPEED_DEFAULT, .click_level = AM_CLICK_DEFAULT, .axis = AM_AXIS_DEFAULT, .accel = 1, .straight = 0 };
   Sum s;
 
   printf("[가만히 있으면 안 움직임 (자이로 영점 치우침이 있어도)]\n");
@@ -225,6 +226,97 @@ int main(void) {
   airmouse_toggle_pause(&m);
   feed(&m, 100, BX, BY, BZ + 30000, AX, AY, AZ, &s);
   CHECK(s.sx < -100, "다시 시작하면 움직임");
+
+  // ── 가속 없음 ──
+  m.accel = 0;
+  m.straight = 0;
+
+  printf("[가속 없음: 같은 각도면 천천히 돌리든 빨리 돌리든 같은 거리]\n");
+  settle(&m);
+  s = (Sum){0};
+  feed(&m, 100, BX, BY, BZ + 20000, AX, AY, AZ, &s);   // 20도/초로 1초 = 20도
+  feed(&m, 50, BX, BY, BZ, AX, AY, AZ, &s);
+  int slow_x = s.sx;
+  settle(&m);
+  s = (Sum){0};
+  feed(&m, 25, BX, BY, BZ + 80000, AX, AY, AZ, &s);    // 80도/초로 0.25초 = 20도
+  feed(&m, 50, BX, BY, BZ, AX, AY, AZ, &s);
+  printf("  천천히 20도: %d px, 빨리 20도: %d px\n", slow_x, s.sx);
+  CHECK(slow_x < -300 && s.sx - slow_x < 40 && slow_x - s.sx < 40, "거리가 거의 같음");
+
+  // ── 가로·세로로만 ──
+  m.straight = 1;
+
+  printf("[가로·세로만: 비스듬히 돌려도 큰 쪽(가로)으로만 움직임]\n");
+  settle(&m);
+  s = (Sum){0};
+  feed(&m, 50, BX, BY + 15000, BZ + 30000, AX, AY, AZ, &s);  // 좌우 30도/초 + 위아래 15도/초
+  feed(&m, 50, BX, BY, BZ, AX, AY, AZ, &s);
+  printf("  (%d, %d)\n", s.sx, s.sy);
+  CHECK(s.sx < -200 && s.sy == 0, "가로로만 움직임");
+
+  printf("[가로·세로만: 위아래가 크면 세로로만]\n");
+  settle(&m);
+  s = (Sum){0};
+  feed(&m, 50, BX, BY + 30000, BZ - 12000, AX, AY, AZ, &s);
+  feed(&m, 50, BX, BY, BZ, AX, AY, AZ, &s);
+  printf("  (%d, %d)\n", s.sx, s.sy);
+  CHECK(s.sy > 200 && s.sx == 0, "세로로만 움직임");
+
+  printf("[가로·세로만: 가로로 움직이는 중 살짝 위아래로 흔들려도 가로 유지]\n");
+  settle(&m);
+  s = (Sum){0};
+  for (int i = 0; i < 10; i++) {
+    feed(&m, 5, BX, BY + 20000, BZ + 30000, AX, AY, AZ, &s);   // 위아래로 들썩이는 손
+    feed(&m, 5, BX, BY - 20000, BZ + 30000, AX, AY, AZ, &s);
+  }
+  feed(&m, 50, BX, BY, BZ, AX, AY, AZ, &s);
+  printf("  (%d, %d)\n", s.sx, s.sy);
+  CHECK(s.sx < -300 && s.sy == 0, "가로만 움직임");
+
+  printf("[가로·세로만: 안 멈추고 가로에서 세로로 꺾어도 세로 움직임을 거의 다 살림]\n");
+  settle(&m);
+  s = (Sum){0};
+  feed(&m, 50, BX, BY, BZ + 30000, AX, AY, AZ, &s);      // 가로 0.5초
+  feed(&m, 50, BX, BY + 30000, BZ, AX, AY, AZ, &s);      // 바로 세로 0.5초
+  feed(&m, 50, BX, BY, BZ, AX, AY, AZ, &s);
+  int turn_x = s.sx, turn_y = s.sy;
+  settle(&m);
+  s = (Sum){0};
+  feed(&m, 50, BX, BY + 30000, BZ, AX, AY, AZ, &s);      // 비교: 세로만 0.5초
+  feed(&m, 50, BX, BY, BZ, AX, AY, AZ, &s);
+  printf("  꺾기: (%d, %d), 세로만: (0, %d)\n", turn_x, turn_y, s.sy);
+  CHECK(turn_x < -200 && turn_y > s.sy * 8 / 10, "가로도 세로도 움직임");
+
+  printf("[가로·세로만: 멈췄다가 다른 방향으로 움직이면 새로 판단]\n");
+  settle(&m);
+  s = (Sum){0};
+  feed(&m, 50, BX, BY, BZ + 30000, AX, AY, AZ, &s);
+  feed(&m, 30, BX, BY, BZ, AX, AY, AZ, &s);              // 0.3초 멈춤
+  int x1 = s.sx;
+  feed(&m, 50, BX, BY - 30000, BZ, AX, AY, AZ, &s);
+  feed(&m, 50, BX, BY, BZ, AX, AY, AZ, &s);
+  printf("  (%d, %d)\n", s.sx, s.sy);
+  CHECK(s.sx == x1 && s.sy < -200, "두 번째는 세로로만");
+
+  printf("[가로·세로만: 느린 미세 조정(7도/초)도 움직임]\n");
+  settle(&m);
+  s = (Sum){0};
+  feed(&m, 100, BX, BY, BZ + 7000, AX, AY, AZ, &s);
+  feed(&m, 50, BX, BY, BZ, AX, AY, AZ, &s);
+  printf("  (%d, %d)\n", s.sx, s.sy);
+  CHECK(s.sx < -40 && s.sy == 0, "조금 움직임");
+
+  printf("[가로·세로만: 클릭 자리 고정도 그대로]\n");
+  settle(&m);
+  s = (Sum){0};
+  feed(&m, 50, BX, BY, BZ + 30000, AX, AY, AZ, &s);
+  feed(&m, 30, BX, BY, BZ, AX, AY, AZ, &s);
+  int cxp = s.sx, cyp = s.sy;
+  feed(&m, 3, BX, BY + 60000, BZ + 20000, AX, AY - 2500, AZ, &s);   // 손목 튕기기
+  feed(&m, 50, BX, BY, BZ, AX, AY, AZ, &s);
+  printf("  튕기기 전 (%d, %d) → 클릭 뒤 (%d, %d), 클릭 %d\n", cxp, cyp, s.sx, s.sy, s.clicks);
+  CHECK(s.clicks == 1 && s.sx == cxp && s.sy == cyp, "클릭 자리 = 튕기기 전 자리");
 
   printf("결과: %s (실패 %d)\n", fails ? "실패" : "통과", fails);
   return fails ? 2 : 0;

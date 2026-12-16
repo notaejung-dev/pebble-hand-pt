@@ -5,7 +5,7 @@
 //  - 제스처 보정: 왼쪽 → 오른쪽 → 위 → 아래 → 평소 손짓 순서로 5번씩 해서 내 기준을 등록
 //          등록한 기준은 폰 도우미에 저장되고, LIVE 를 켤 때 도우미가 시계로 보내 줌
 //  - 에어 마우스 (자이로 펌웨어 전용): 팔을 돌리는 만큼 PC 커서가 움직임, 손목을 탁 굽히면 왼쪽 클릭
-//          가운데 = 멈춤/다시 시작, 가운데 길게 = 영점 다시 잡기, 아래 = 오른쪽 클릭, 위 = 속도, 위 길게 = 클릭 감도, 아래 길게 = 축 바꾸기
+//          가운데 = 멈춤/다시 시작, 가운데 두 번 = 가속 켬/끔, 가운데 길게 = 영점 다시 잡기, 아래 = 오른쪽 클릭, 위 = 속도, 위 길게 = 클릭 감도, 아래 길게 = 축 바꾸기
 //          자이로 SDK로 빌드할 때만(HANDPT_GYRO) 메뉴에 나옴 → 보통 SDK로는 예전처럼 LIVE·보정만
 #include <pebble.h>
 #include "gesture.h"
@@ -37,6 +37,7 @@ static const char *MENU_NAMES[MENU_COUNT] = { "LIVE", "제스처 보정" };
 #define PK_MOUSE_SPEED 1
 #define PK_MOUSE_CLICK 2
 #define PK_MOUSE_AXIS  4            // 축 설정 (3번은 자동 축 이전 값이라 안 씀: 새 기본값 자동으로 시작)
+#define PK_MOUSE_ACCEL 5            // 가속 켬/끔 (가운데 두 번)
 
 // 화면 상태
 typedef enum {
@@ -320,10 +321,22 @@ static void start_live(void) {
 }
 
 // ── 에어 마우스 ────────────────────────────────────────
+static void click_config(void *ctx);
+
+// 버튼 설정을 지금 화면에 맞게 다시 함 (가운데 두 번 누르기는 에어 마우스 화면에서만 받음)
+//   버튼 처리 도중에 바꾸지 않도록 잠깐 뒤에 바꿈
+static void reconfig_cb(void *ctx) {
+  window_set_click_config_provider(s_window, click_config);
+}
+static void reconfig_clicks(void) {
+  app_timer_register(20, reconfig_cb, NULL);
+}
+
 static void start_mouse(void) {
   airmouse_reset(&s_am);
   snprintf(s_mouse_msg, sizeof(s_mouse_msg), "앞을 가리키고 0.5초 가만히");
   s_state = ST_MOUSE;
+  reconfig_clicks();
   queue_push(MSG_HELLO);                      // 도우미에게 인사 → PC 상태를 알려 줌
   pump_queue();
   sensor_on();                                // 가속도: 손목 굽히기 클릭
@@ -489,8 +502,8 @@ static void draw_mouse(GContext *ctx, GRect b) {
   text_c(ctx, st, FONT_KEY_GOTHIC_24_BOLD, GRect(0, 48, b.size.w, 30),
          s_am.paused ? GColorRed : GColorBlue);
 
-  snprintf(line, sizeof(line), "속도 %d/%d   클릭 감도 %d/%d", s_am.speed + 1, AM_SPEED_LEVELS,
-           s_am.click_level + 1, AM_CLICK_LEVELS);
+  snprintf(line, sizeof(line), "속도 %d/%d %s · 클릭 %d/%d", s_am.speed + 1, AM_SPEED_LEVELS,
+           s_am.accel ? "가속" : "가속없음", s_am.click_level + 1, AM_CLICK_LEVELS);
   text_c(ctx, line, FONT_KEY_GOTHIC_18, GRect(0, 78, b.size.w, 22), GColorBlack);
 
   // 축 잇기 방법과 세 축 각속도: 팔을 좌우·위아래로 돌려 보며 어느 축이 크게 변하는지 보고 축을 고름
@@ -508,7 +521,7 @@ static void draw_mouse(GContext *ctx, GRect b) {
 
   text_c(ctx, s_mouse_msg, FONT_KEY_GOTHIC_18_BOLD, GRect(4, 158, b.size.w - 8, 22), GColorIslamicGreen);
 
-  text_c(ctx, "가운데 멈춤  가운데 길게 영점\n위 속도  위 길게 클릭감도\n아래 오른쪽클릭  아래 길게 축", FONT_KEY_GOTHIC_14,
+  text_c(ctx, "가운데 멈춤  두 번 가속  길게 영점\n위 속도  위 길게 클릭감도\n아래 오른쪽클릭  아래 길게 축", FONT_KEY_GOTHIC_14,
          GRect(0, 180, b.size.w, 48), GColorDarkGray);
 }
 
@@ -622,6 +635,17 @@ static void down_click(ClickRecognizerRef rec, void *ctx) {
   }
 }
 
+// 가운데 두 번: 에어 마우스에서 가속 켜기/끄기
+//   가속 없음 = 돌린 각도에 비례해서만 움직임 (빠르기와 상관없이 같은 손짓 = 같은 거리)
+static void select_double(ClickRecognizerRef rec, void *ctx) {
+  if (s_state != ST_MOUSE) return;
+  s_am.accel = !s_am.accel;
+  persist_write_int(PK_MOUSE_ACCEL, s_am.accel);
+  vibes_short_pulse();
+  snprintf(s_mouse_msg, sizeof(s_mouse_msg), "%s", s_am.accel ? "가속 켬: 빨리 돌리면 더 멀리" : "가속 끔: 각도만큼만");
+  layer_mark_dirty(s_canvas);
+}
+
 // 가운데 길게: 에어 마우스에서 영점 다시 잡기 (가만히 있어도 커서가 흐를 때)
 static void select_long(ClickRecognizerRef rec, void *ctx) {
   if (s_state != ST_MOUSE) return;
@@ -649,13 +673,17 @@ static void back_click(ClickRecognizerRef rec, void *ctx) {
   }
   if (s_cal_timer) { app_timer_cancel(s_cal_timer); s_cal_timer = NULL; }
   sensor_off();
+  int was_mouse = s_state == ST_MOUSE;
   s_state = ST_MENU;
+  if (was_mouse) reconfig_clicks();         // 가운데 두 번 받기를 끔 (메뉴·보정에서 가운데가 바로 반응하게)
   layer_mark_dirty(s_canvas);
 }
 
 static void click_config(void *ctx) {
   window_single_click_subscribe(BUTTON_ID_SELECT, select_click);
   window_long_click_subscribe(BUTTON_ID_SELECT, 600, select_long, NULL);
+  // 에어 마우스 화면에서만 가운데 두 번 누르기를 받음 (받으면 한 번 누르기가 0.25초 늦게 반응하므로)
+  if (s_state == ST_MOUSE) window_multi_click_subscribe(BUTTON_ID_SELECT, 2, 2, 250, true, select_double);
   window_single_click_subscribe(BUTTON_ID_UP, up_click);
   window_long_click_subscribe(BUTTON_ID_UP, 600, up_long, NULL);
   window_single_click_subscribe(BUTTON_ID_DOWN, down_click);
@@ -689,6 +717,9 @@ static void init(void) {
   // 축 설정 불러오기 (아래 길게로 바꾼 값)
   s_am.axis = persist_exists(PK_MOUSE_AXIS) ? persist_read_int(PK_MOUSE_AXIS) : AM_AXIS_DEFAULT;
   if (s_am.axis < 0 || s_am.axis >= AM_AXIS_MODES) s_am.axis = AM_AXIS_DEFAULT;
+  // 가속 설정 불러오기 (가운데 두 번으로 바꾼 값, 처음엔 가속 없음)
+  s_am.accel = persist_exists(PK_MOUSE_ACCEL) ? (persist_read_int(PK_MOUSE_ACCEL) ? 1 : 0) : AM_ACCEL_DEFAULT;
+  s_am.straight = 1;                          // 가로·세로로만 움직임 (대각선 없음)
 
   // 앱이 켜져 있는 동안 백라이트 빛을 없앰: 손목을 흔들어 불이 켜져도 색을 검정으로 칠해 빛이 안 나게 함
   // (백라이트를 강제로 끄는 기능은 SDK에 없음. 컬러 백라이트 시계에서만 효과, 앱을 나가면 시스템이 원래 색으로 되돌림)

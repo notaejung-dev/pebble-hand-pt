@@ -23,6 +23,13 @@
 #define AM_SPEED_DEFAULT 2      // 기본 속도 단계
 #define AM_AXIS_DEFAULT  0      // 기본: 자동(중력 기준). 손목을 어떻게 돌려 차고 있어도 화면 기준 좌우·위아래로 바꿈
 #define AM_GRAV_MIN      300    // 중력 방향 계산에 쓸 최소 크기(mg). 이보다 작으면 직전 방향을 그대로 씀
+#define AM_ACCEL_DEFAULT 0      // 기본: 가속 없음 (돌린 각도에 비례해서만 움직임). 1이면 빨리 돌릴수록 더 멀리 감
+#define AM_LOCK_MIN      50000  // 가로·세로 판단: 0.1초에 0.5도(회전량 합 50000) 넘게 돌면 바로 방향을 정함
+#define AM_LOCK_TICKS    2      // 그보다 작게 움직이면 0.2초 동안 모아 보고 큰 쪽으로 정함
+#define AM_LOCK_RATIO    15     // 한쪽이 다른 쪽의 1.5배(15/10) 넘으면 그쪽으로 바로 정함
+#define AM_SWITCH_RATIO  25     // 움직이는 중 방향 바꾸기: 다른 쪽이 지금 쪽의 2.5배 넘게
+#define AM_SWITCH_TICKS  2      //   0.2초 이어지면 바꿈 (그동안의 움직임도 살림)
+#define AM_LOCK_IDLE     2      // 0.2초 동안 안 움직이면 방향 잠금을 풀고 다음 움직임에서 다시 판단
 
 // 0.1초마다 나오는 결과
 typedef struct {
@@ -53,7 +60,15 @@ typedef struct {
   int paused;           // 멈춤 상태 (가운데 버튼)
   int speed;            // 속도 단계 0~4
   int click_level;      // 클릭 감도 단계 0~3 (클수록 살짝만 굽혀도 클릭)
-  int axis;             // 축 잇기 방법 0~5
+  int axis;             // 축 잇기 방법 0~6
+  int accel;            // 1 = 빨리 돌릴수록 더 멀리(가속), 0 = 돌린 각도에 비례(가속 없음)
+  int straight;         // 1 = 가로·세로로만 움직임 (대각선 없음)
+  int lock;             // 지금 움직이는 방향: 0 아직 안 정함, 1 가로, 2 세로
+  int lock_idle;        // 안 움직인 틱 수 (잠금 풀기용)
+  int lock_sw;          // 다른 방향이 크게 이어진 틱 수 (방향 바꾸기용)
+  int und_n;            // 방향을 못 정한 채 모은 틱 수
+  int32_t und_h, und_v; // 방향을 정하기 전에 모은 회전량 (정하면 그쪽 것을 한꺼번에 내보냄)
+  int32_t sw_acc;       // 방향 바꾸기를 기다리는 동안 모은 다른 쪽 회전량
   int freeze;           // 남은 멈춤 틱 수
   int pending_click;    // 생긴 클릭 (1 왼쪽, 2 오른쪽), 다음 틱에 내보냄
   int16_t pend_dx[AM_DELAY_TICKS], pend_dy[AM_DELAY_TICKS];
@@ -72,6 +87,9 @@ int airmouse_axis_v(int axis);
 
 // 각속도(영점 뺀 X·Y·Z, 1000분의 1도/초)를 커서 좌우·위아래 회전 속도로 바꿈 (+ = 오른쪽·아래)
 void airmouse_project(AirMouse *m, const int32_t r[3], int32_t *rate_h, int32_t *rate_v);
+
+// 0.1초 회전량(좌우·위아래)을 가로나 세로 한쪽으로만 남김 (straight 가 1일 때 airmouse_gyro 안에서 씀)
+void airmouse_straighten(AirMouse *m, int32_t *sum_h, int32_t *sum_v);
 
 // 초기화 (속도·감도·축 설정은 유지). 다시 가만히 있는 0.5초로 영점을 잡음
 void airmouse_reset(AirMouse *m);
