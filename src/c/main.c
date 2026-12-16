@@ -260,10 +260,21 @@ static void sensor_on(void) {
 #ifdef HANDPT_GYRO
 // ── 자이로 → 에어 마우스 ───────────────────────────────
 static bool s_gyro_on = false;
+static int s_gyro_hz = -1;                     // 지난 1초 동안 받은 자이로 샘플 수 (-1 = 아직 모름)
+static uint32_t s_gyro_cnt = 0;                // 이번 1초 동안 받은 샘플 수
+static uint64_t s_gyro_t0 = 0;                 // 이번 1초를 센 시작 시각(ms)
 
 // 자이로 묶음(100Hz 10샘플 = 0.1초)마다: 이동량·클릭을 폰으로
 static void gyro_handler(GyroData *data, uint32_t num, uint64_t timestamp) {
   if (s_state != ST_MOUSE) return;
+  // 자이로가 실제로 들어오는지 화면에 보이려고 초당 샘플 수를 셈
+  s_gyro_cnt += num;
+  if (s_gyro_t0 == 0) s_gyro_t0 = timestamp;
+  if (timestamp - s_gyro_t0 >= 1000) {
+    s_gyro_hz = (int)(s_gyro_cnt * 1000 / (uint32_t)(timestamp - s_gyro_t0));
+    s_gyro_cnt = 0;
+    s_gyro_t0 = timestamp;
+  }
   for (uint32_t i = 0; i < num; i++) {
     AirMouseOut o;
     if (!airmouse_gyro(&s_am, data[i].x, data[i].y, data[i].z, &o)) continue;
@@ -279,6 +290,7 @@ static void gyro_handler(GyroData *data, uint32_t num, uint64_t timestamp) {
 // 자이로 켜기/끄기: 구독한 동안만 센서가 켜짐 (에어 마우스 화면에서만)
 static void gyro_on(void) {
   gyro_service_set_sampling_rate(GYRO_SAMPLING_100HZ);
+  s_gyro_hz = -1; s_gyro_cnt = 0; s_gyro_t0 = 0;
   gyro_data_service_subscribe(BATCH_SIZE, gyro_handler);
   s_gyro_on = true;
 }
@@ -461,7 +473,11 @@ static void draw_live(GContext *ctx, GRect b) {
 // 에어 마우스 화면: PC 상태, 움직임/멈춤, 속도·감도, 흔들림 세기
 static void draw_mouse(GContext *ctx, GRect b) {
   char line[64];
-  text_c(ctx, "에어 마우스", FONT_KEY_GOTHIC_24_BOLD, GRect(0, 0, b.size.w, 28), GColorDarkGray);
+  // 제목 옆에 자이로 상태: 초당 샘플 수가 보이면 자이로가 들어오는 중 (100Hz 설정이면 약 100)
+  if (s_gyro_hz < 0) snprintf(line, sizeof(line), "에어 마우스 · 자이로 기다림");
+  else snprintf(line, sizeof(line), "에어 마우스 · 자이로 %d/초", s_gyro_hz);
+  text_c(ctx, line, FONT_KEY_GOTHIC_18_BOLD, GRect(0, 2, b.size.w, 24),
+         s_gyro_hz == 0 ? GColorRed : GColorDarkGray);
 
   const char *pc = s_phone_name[0] ? s_phone_name : "폰 도우미 연결 중...";
   graphics_context_set_text_color(ctx, s_phone_status == 1 ? GColorIslamicGreen
