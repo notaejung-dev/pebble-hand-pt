@@ -7,7 +7,10 @@
 #include <stdint.h>
 
 #define AM_TICK          10     // 자이로 100Hz 10샘플(0.1초)마다 이동량을 냄
-#define AM_SETTLE        30     // 켜고 0.3초 동안 가만히 있는 값으로 자이로 영점(치우침)을 잡음
+#define AM_STILL_WIN     50     // 0.5초(50샘플) 동안 자이로 값이 거의 안 변하면 "가만히 있음"으로 보고 그 평균을 영점으로 씀
+#define AM_STILL_RANGE   4000   // 가만히 있음으로 볼 흔들림 폭 (세 축 각각 최대-최소, 1000분의 1도/초 → 4도/초, 팔을 내밀고 있을 때의 떨림 정도)
+#define AM_STILL_JUMP    5000   // 영점이 잡힌 뒤에는 기존 영점에서 5도/초 안쪽일 때만 새 영점으로 바꿈 (아주 느린 회전을 영점으로 오해하지 않게)
+#define AM_SETTLE_MAX    200    // 켜고 2초 안에 가만히 있는 구간이 없으면 그때까지 평균으로 영점을 잡음
 #define AM_DEADZONE      1500   // 이보다 느린 회전(1000분의 1도/초, 곧 1.5도/초)은 손떨림으로 보고 무시
 #define AM_DELAY_TICKS   1      // 이동량을 0.1초 늦게 내보냄 (그사이 클릭이 잡히면 손목 굽힌 움직임은 버림)
 #define AM_FREEZE_TICKS  3      // 클릭 뒤 0.3초 동안 커서를 멈춤 (손목이 돌아오는 움직임 무시)
@@ -38,6 +41,9 @@ typedef struct {
   uint32_t n_gyro;      // 받은 자이로 샘플 수
   int32_t bias[3];      // 자이로 영점 (가만히 있을 때 나오는 값) ×16
   int32_t settle_sum[3];       // 영점 잡는 동안의 합
+  uint32_t still_n;     // 가만히 있음 확인 구간에 모은 샘플 수
+  int32_t still_sum[3], still_min[3], still_max[3];  // 그 구간의 합·최소·최대 (영점 다시 잡기용)
+  uint32_t rezero_count;       // 가만히 있을 때 영점을 다시 잡은 횟수 (화면 표시용)
   int32_t tick_sum[2];  // 이번 0.1초 동안 좌우·위아래 회전량 합 (1000분의 1도/초 × 샘플 수)
   int32_t rate_sum[3];  // 이번 0.1초 동안 각 축 각속도 합 (영점 뺀 값)
   int32_t last_rate[3]; // 바로 전 0.1초의 평균 각속도 (화면 표시용)
@@ -65,7 +71,7 @@ int airmouse_axis_v(int axis);
 // 각속도(영점 뺀 X·Y·Z, 1000분의 1도/초)를 커서 좌우·위아래 회전 속도로 바꿈 (+ = 오른쪽·아래)
 void airmouse_project(AirMouse *m, const int32_t r[3], int32_t *rate_h, int32_t *rate_v);
 
-// 초기화 (속도·감도·축 설정은 유지). 다시 0.3초 동안 영점을 잡음
+// 초기화 (속도·감도·축 설정은 유지). 다시 가만히 있는 0.5초로 영점을 잡음
 void airmouse_reset(AirMouse *m);
 
 // 가속도 한 샘플 넣기 (mg): 손목 굽히기 클릭만 봄
@@ -76,6 +82,9 @@ int airmouse_gyro(AirMouse *m, int32_t gx, int32_t gy, int32_t gz, AirMouseOut *
 
 // 멈춤/다시 시작
 void airmouse_toggle_pause(AirMouse *m);
+
+// 영점 다시 잡기 (버튼): 지금부터 가만히 있는 0.5초로 새 영점을 잡음. 설정은 유지
+void airmouse_rezero(AirMouse *m);
 
 // 오른쪽 클릭 (버튼): 누를 때 흔들림을 버리고 잠깐 멈춤
 void airmouse_right_click(AirMouse *m);

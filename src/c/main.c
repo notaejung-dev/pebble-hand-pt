@@ -5,7 +5,7 @@
 //  - 제스처 보정: 왼쪽 → 오른쪽 → 위 → 아래 → 평소 손짓 순서로 5번씩 해서 내 기준을 등록
 //          등록한 기준은 폰 도우미에 저장되고, LIVE 를 켤 때 도우미가 시계로 보내 줌
 //  - 에어 마우스 (자이로 펌웨어 전용): 팔을 돌리는 만큼 PC 커서가 움직임, 손목을 탁 굽히면 왼쪽 클릭
-//          가운데 = 멈춤/다시 시작, 아래 = 오른쪽 클릭, 위 = 속도, 위 길게 = 클릭 감도, 아래 길게 = 축 바꾸기
+//          가운데 = 멈춤/다시 시작, 가운데 길게 = 영점 다시 잡기, 아래 = 오른쪽 클릭, 위 = 속도, 위 길게 = 클릭 감도, 아래 길게 = 축 바꾸기
 //          자이로 SDK로 빌드할 때만(HANDPT_GYRO) 메뉴에 나옴 → 보통 SDK로는 예전처럼 LIVE·보정만
 #include <pebble.h>
 #include "gesture.h"
@@ -322,7 +322,7 @@ static void start_live(void) {
 // ── 에어 마우스 ────────────────────────────────────────
 static void start_mouse(void) {
   airmouse_reset(&s_am);
-  snprintf(s_mouse_msg, sizeof(s_mouse_msg), "0.3초 가만히 (영점 잡기)");
+  snprintf(s_mouse_msg, sizeof(s_mouse_msg), "앞을 가리키고 0.5초 가만히");
   s_state = ST_MOUSE;
   queue_push(MSG_HELLO);                      // 도우미에게 인사 → PC 상태를 알려 줌
   pump_queue();
@@ -485,7 +485,7 @@ static void draw_mouse(GContext *ctx, GRect b) {
   graphics_draw_text(ctx, pc, fonts_get_system_font(FONT_KEY_GOTHIC_18_BOLD),
                      GRect(4, 26, b.size.w - 8, 22), GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
 
-  const char *st = !s_am.has_neutral ? "영점 잡는 중" : s_am.paused ? "멈춤" : "움직이는 중";
+  const char *st = !s_am.has_neutral ? "영점 잡는 중 (가만히)" : s_am.paused ? "멈춤" : "움직이는 중";
   text_c(ctx, st, FONT_KEY_GOTHIC_24_BOLD, GRect(0, 48, b.size.w, 30),
          s_am.paused ? GColorRed : GColorBlue);
 
@@ -508,7 +508,7 @@ static void draw_mouse(GContext *ctx, GRect b) {
 
   text_c(ctx, s_mouse_msg, FONT_KEY_GOTHIC_18_BOLD, GRect(4, 158, b.size.w - 8, 22), GColorIslamicGreen);
 
-  text_c(ctx, "가운데 멈춤  아래 오른쪽클릭\n위 속도  위 길게 클릭감도\n아래 길게 축 바꾸기", FONT_KEY_GOTHIC_14,
+  text_c(ctx, "가운데 멈춤  가운데 길게 영점\n위 속도  위 길게 클릭감도\n아래 오른쪽클릭  아래 길게 축", FONT_KEY_GOTHIC_14,
          GRect(0, 180, b.size.w, 48), GColorDarkGray);
 }
 
@@ -622,6 +622,15 @@ static void down_click(ClickRecognizerRef rec, void *ctx) {
   }
 }
 
+// 가운데 길게: 에어 마우스에서 영점 다시 잡기 (가만히 있어도 커서가 흐를 때)
+static void select_long(ClickRecognizerRef rec, void *ctx) {
+  if (s_state != ST_MOUSE) return;
+  airmouse_rezero(&s_am);
+  vibes_short_pulse();
+  snprintf(s_mouse_msg, sizeof(s_mouse_msg), "영점: 0.5초 가만히");
+  layer_mark_dirty(s_canvas);
+}
+
 // 아래 길게: 에어 마우스에서 축 바꾸기 (손목의 어느 회전을 좌우·위아래로 쓸지 6가지 중 하나)
 static void down_long(ClickRecognizerRef rec, void *ctx) {
   if (s_state != ST_MOUSE) return;
@@ -646,6 +655,7 @@ static void back_click(ClickRecognizerRef rec, void *ctx) {
 
 static void click_config(void *ctx) {
   window_single_click_subscribe(BUTTON_ID_SELECT, select_click);
+  window_long_click_subscribe(BUTTON_ID_SELECT, 600, select_long, NULL);
   window_single_click_subscribe(BUTTON_ID_UP, up_click);
   window_long_click_subscribe(BUTTON_ID_UP, 600, up_long, NULL);
   window_single_click_subscribe(BUTTON_ID_DOWN, down_click);

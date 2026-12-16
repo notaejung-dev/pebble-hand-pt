@@ -56,6 +56,8 @@ void airmouse_reset(AirMouse *m) {
     m->rate_sum[k] = 0; m->last_rate[k] = 0;
   }
   m->tick_sum[0] = m->tick_sum[1] = 0;
+  m->still_n = 0;
+  m->rezero_count = 0;
   m->pitch_dir[0] = 1000; m->pitch_dir[1] = 0;   // 처음엔 화면이 위를 볼 때 값(위아래 = Y축 회전)
   m->n_acc = 0;
   m->n_gyro = 0;
@@ -67,6 +69,15 @@ void airmouse_reset(AirMouse *m) {
   m->click_level = cl;
   m->axis = clamp_axis(axis);
   m->freeze = 0;
+  m->pending_click = 0;
+  drop_motion(m);
+}
+
+void airmouse_rezero(AirMouse *m) {
+  for (int k = 0; k < 3; k++) { m->settle_sum[k] = 0; }
+  m->n_gyro = 0;
+  m->still_n = 0;
+  m->has_neutral = 0;          // 새 영점을 잡을 때까지 커서는 안 움직임
   m->pending_click = 0;
   drop_motion(m);
 }
@@ -167,13 +178,46 @@ int airmouse_gyro(AirMouse *m, int32_t gx, int32_t gy, int32_t gz, AirMouseOut *
   int32_t g[3] = { gx, gy, gz };
   m->n_gyro++;
 
-  // 1) 처음 0.3초: 가만히 있을 때 값을 모아 영점으로 씀
+  // 1) 영점 잡기: 0.5초 동안 세 축 값이 거의 안 변하면(가만히 들고 있으면) 그 평균이 영점
+  //    - 켤 때뿐 아니라 쓰는 동안에도 가만히 있을 때마다 다시 잡아서, 자이로 영점이 틀어져 커서가 흐르는 것을 막음
+  //    - 켤 때 팔을 드는 중이었어도, 팔을 멈춘 뒤의 값으로 영점을 잡음
+  for (int k = 0; k < 3; k++) {
+    if (m->still_n == 0 || g[k] < m->still_min[k]) m->still_min[k] = g[k];
+    if (m->still_n == 0 || g[k] > m->still_max[k]) m->still_max[k] = g[k];
+    m->still_sum[k] = (m->still_n == 0 ? 0 : m->still_sum[k]) + g[k];
+  }
+  m->still_n++;
+  int still_steady = 1;
+  for (int k = 0; k < 3; k++) {
+    if (m->still_max[k] - m->still_min[k] > AM_STILL_RANGE) still_steady = 0;
+  }
+  if (!still_steady) {
+    m->still_n = 0;                          // 움직였음: 처음부터 다시 셈
+  } else if (m->still_n >= AM_STILL_WIN) {
+    int ok = 1;
+    if (m->has_neutral) {                    // 이미 영점이 있으면 크게 다른 값은 느린 회전일 수 있어 안 씀
+      for (int k = 0; k < 3; k++) {
+        int32_t d = m->still_sum[k] / (int32_t)m->still_n - m->bias[k] / 16;
+        if (d > AM_STILL_JUMP || d < -AM_STILL_JUMP) ok = 0;
+      }
+    }
+    if (ok) {
+      for (int k = 0; k < 3; k++) m->bias[k] = m->still_sum[k] * 16 / (int32_t)m->still_n;
+      if (m->has_neutral) {
+        m->rezero_count++;
+      } else {
+        m->has_neutral = 1;
+        m->tick_sum[0] = m->tick_sum[1] = 0;   // 영점 잡기 전 값은 이동에 쓰지 않음
+      }
+    }
+    m->still_n = 0;
+  }
   if (!m->has_neutral) {
     for (int k = 0; k < 3; k++) m->settle_sum[k] += g[k];
-    if (m->n_gyro >= AM_SETTLE) {
+    if (m->n_gyro >= AM_SETTLE_MAX) {          // 2초 동안 가만히 있는 구간이 없었으면 평균으로라도 시작
       for (int k = 0; k < 3; k++) m->bias[k] = m->settle_sum[k] * 16 / (int32_t)m->n_gyro;
       m->has_neutral = 1;
-      m->tick_sum[0] = m->tick_sum[1] = 0;   // 영점 잡기 전 값은 이동에 쓰지 않음
+      m->tick_sum[0] = m->tick_sum[1] = 0;
     }
   }
 

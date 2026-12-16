@@ -48,6 +48,37 @@ int main(void) {
   CHECK(m.has_neutral, "0.3초 뒤 영점을 잡음");
   CHECK(s.sx == 0 && s.sy == 0 && s.clicks == 0, "3초 동안 이동 0, 클릭 0");
 
+  printf("[켜자마자 팔을 드는 중이었어도, 멈춘 뒤 값으로 영점을 잡아 커서가 안 흐름]\n");
+  airmouse_reset(&m);
+  feed(&m, 40, BX, BY + 40000, BZ, AX, AY, AZ, NULL);   // 0.4초 동안 팔을 드는 중 (40도/초)
+  feed(&m, 100, BX, BY, BZ, AX, AY, AZ, NULL);          // 멈추고 1초
+  s = (Sum){0};
+  feed(&m, 300, BX, BY, BZ, AX, AY, AZ, &s);            // 가만히 3초
+  printf("  가만히 3초: (%d, %d)\n", s.sx, s.sy);
+  CHECK(m.has_neutral && s.sx == 0 && s.sy == 0, "커서가 흐르지 않음");
+
+  printf("[쓰는 동안 자이로 영점이 틀어져도, 가만히 있으면 다시 잡혀서 흐름이 멈춤]\n");
+  settle(&m);
+  feed(&m, 60, BX, BY - 3000, BZ, AX, AY, AZ, NULL);    // 영점이 3도/초 틀어짐 (위아래 쪽) → 0.6초 안에 다시 잡힘
+  s = (Sum){0};
+  feed(&m, 300, BX, BY - 3000, BZ, AX, AY, AZ, &s);
+  printf("  그 뒤 3초: (%d, %d), 다시 잡은 횟수 %u\n", s.sx, s.sy, (unsigned)m.rezero_count);
+  CHECK(s.sx == 0 && s.sy == 0 && m.rezero_count > 0, "다시 잡은 뒤로는 안 흐름");
+
+  printf("[천천히 꾸준히 10도/초로 돌리는 건 영점으로 오해하지 않음]\n");
+  settle(&m);
+  s = (Sum){0};
+  feed(&m, 200, BX, BY, BZ + 10000, AX, AY, AZ, &s);
+  printf("  2초 동안: (%d, %d)\n", s.sx, s.sy);
+  CHECK(s.sx < -300, "계속 움직임");
+
+  printf("[영점 다시 잡기 버튼]\n");
+  settle(&m);
+  airmouse_rezero(&m);
+  CHECK(!m.has_neutral, "누르면 새 영점을 기다림");
+  feed(&m, 50, BX, BY, BZ, AX, AY, AZ, NULL);
+  CHECK(m.has_neutral, "0.5초 가만히 있으면 다시 잡힘");
+
   printf("[손떨림 정도(1도/초)는 무시]\n");
   settle(&m);
   s = (Sum){0};
