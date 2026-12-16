@@ -136,7 +136,9 @@ void airmouse_accel(AirMouse *m, int16_t x, int16_t y, int16_t z) {
   } else {
     for (int k = 0; k < 3; k++) {
       m->lp[k] += (a[k] * 16 - m->lp[k]) / 8;
-      m->grav[k] += (a[k] * 16 - m->grav[k]) / 16;   // 중력 방향: 약 0.16초 반응 (손 움직임에 덜 흔들림)
+      // 중력 방향(상보 필터): 자이로로 돌려 둔 값에 가속도를 2%씩만 섞음 (자이로 98%)
+      //   팔을 휘두를 때 생기는 가속이 중력으로 잘못 섞여 축이 비틀어지는 것을 줄임
+      m->grav[k] += (a[k] * 16 - m->grav[k]) / AM_GRAV_BLEND;
     }
   }
   m->n_acc++;
@@ -337,6 +339,17 @@ int airmouse_gyro(AirMouse *m, int32_t gx, int32_t gy, int32_t gz, AirMouseOut *
       m->bias[k] += (g[k] * 16 - m->bias[k]) / 256;
     }
     m->rate_sum[k] += r[k];
+  }
+  // 3) 상보 필터의 자이로 쪽: 시계가 돈 만큼 중력 방향도 시계 기준으로 반대로 돌림 (dg = -(ω × g)·dt)
+  //    ω는 1000분의 1도/초, dt = 0.01초 → 라디안 계수 0.01 × π/180 / 1000 ≈ 17453 / 10^11
+  if (m->has_neutral && m->n_acc > 0) {
+    int64_t gx = m->grav[0], gy = m->grav[1], gz = m->grav[2];
+    int64_t cx = (int64_t)r[1] * gz - (int64_t)r[2] * gy;
+    int64_t cy = (int64_t)r[2] * gx - (int64_t)r[0] * gz;
+    int64_t cz = (int64_t)r[0] * gy - (int64_t)r[1] * gx;
+    m->grav[0] -= (int32_t)(cx * 17453 / 100000000000LL);
+    m->grav[1] -= (int32_t)(cy * 17453 / 100000000000LL);
+    m->grav[2] -= (int32_t)(cz * 17453 / 100000000000LL);
   }
   int32_t rate_h, rate_v;
   airmouse_project(m, r, &rate_h, &rate_v);

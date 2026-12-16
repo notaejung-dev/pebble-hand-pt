@@ -178,6 +178,14 @@ int main(void) {
     printf("  아래로 숙임: (%d, %d)\n", s.sx, s.sy);
     CHECK(s.sy > 300 && SMALL_VS(s.sx, s.sy), "커서 아래, 좌우는 10% 아래");
   }
+  printf("[팔을 휘두를 때 생기는 가속(옆으로 0.5g)이 섞여도 좌우 손짓은 좌우로 (상보 필터)]\n");
+  settle(&m);
+  s = (Sum){0};
+  feed(&m, 50, BX, BY, BZ - 30000, AX + 500, AY, AZ, &s);   // 오른쪽으로 30도/초 + 옆으로 0.5g 가속
+  feed(&m, 30, BX, BY, BZ, AX, AY, AZ, &s);
+  printf("  (%d, %d)\n", s.sx, s.sy);
+  CHECK(s.sx > 300 && SMALL_VS(s.sy, s.sx), "커서 오른쪽, 위아래는 10% 아래");
+
   printf("[화면이 위를 볼 때 같은 손짓 비교]\n");
   settle(&m);
   s = (Sum){0};

@@ -26,6 +26,7 @@
 #define AM_CLICK_DEFAULT 1      // 기본 클릭 감도 단계 (1700mg)
 #define AM_SPEED_DEFAULT 2      // 기본 속도 단계
 #define AM_AXIS_DEFAULT  0      // 기본: 자동(중력 기준). 손목을 어떻게 돌려 차고 있어도 화면 기준 좌우·위아래로 바꿈
+#define AM_GRAV_BLEND    50     // 중력 방향에 가속도를 섞는 비율 1/50 = 2% (상보 필터, 자이로 98%)
 #define AM_GRAV_MIN      300    // 중력 방향 계산에 쓸 최소 크기(mg). 이보다 작으면 직전 방향을 그대로 씀
 #define AM_ACCEL_DEFAULT 0      // 기본: 가속 없음 (돌린 각도에 비례해서만 움직임). 1이면 빨리 돌릴수록 더 멀리 감
 #define AM_LOCK_MIN      50000  // 가로·세로 판단: 0.1초에 0.5도(회전량 합 50000) 넘게 돌면 바로 방향을 정함
