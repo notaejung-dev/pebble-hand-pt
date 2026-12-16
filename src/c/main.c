@@ -84,6 +84,7 @@ static int s_live_count = 0;                  // 횟수
 // 에어 마우스 상태
 static AirMouse s_am;
 static char s_mouse_msg[48] = "";             // 마지막 클릭 안내
+static int s_gyro_hz = -1;                     // 지난 1초 동안 받은 자이로 샘플 수 (-1 = 아직 모름, 공식 SDK 빌드에서는 늘 -1)
 
 // 제스처 보정 상태
 static int s_cal_step = 0;                    // 지금 동작 (CAL_ORDER 번호)
@@ -260,7 +261,6 @@ static void sensor_on(void) {
 #ifdef HANDPT_GYRO
 // ── 자이로 → 에어 마우스 ───────────────────────────────
 static bool s_gyro_on = false;
-static int s_gyro_hz = -1;                     // 지난 1초 동안 받은 자이로 샘플 수 (-1 = 아직 모름)
 static uint32_t s_gyro_cnt = 0;                // 이번 1초 동안 받은 샘플 수
 static uint64_t s_gyro_t0 = 0;                 // 이번 1초를 센 시작 시각(ms)
 
